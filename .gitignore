@@ -17,6 +17,13 @@ docs.txt
 *.AppImage
 *.exe
 release-trigger.txt
-tests/
 build/logs/
 build/patchelf-0.17.2
+htmlcov/
+coverage.xml
+tests/**/_tmp*/
+data.local.yaml
+.ruff_cache/
+build/icons/
+build/.tools/
+/ProfAnnotate-linux-*
