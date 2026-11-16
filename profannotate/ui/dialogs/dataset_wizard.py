@@ -324,17 +324,10 @@ class _DatasetWorker(QObject):
         return img.with_suffix(".txt")
 
     def _run_auto_annotate(self, dest: Path) -> None:
-        from profannotate.config.constants import YOLO_IMAGE_EXTS
-        from profannotate.core.annotation.models import ImageAnnotations
         from profannotate.core.annotation.writer import (
-            label_path_for_image,
             materialize_empty_labels,
-            write_label_file,
         )
         from profannotate.core.inference.engine import InferenceEngine
-        from profannotate.core.inference.filter import filter_by_modality
-        from profannotate.core.inference.postprocess import postprocess
-        from profannotate.utils.image import load_image_rgb
 
         # Guarantee the labels tree + an empty .txt per image up front.
         materialize_empty_labels(dest)

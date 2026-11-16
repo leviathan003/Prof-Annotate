@@ -5,8 +5,8 @@ profannotate/ui/overlays/segmentation_overlay.py
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
+from PySide6.QtGui import QBrush, QColor, QPen, QPolygonF
+from PySide6.QtWidgets import QGraphicsItem
 
 from profannotate.config.constants import POLYGON_CLOSE_RADIUS_PX
 from profannotate.core.annotation.models import SegmentationMask

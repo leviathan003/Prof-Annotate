@@ -7,15 +7,12 @@ Green = annotated, Yellow = unsaved/partial, Red = no annotations.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import (
     QAbstractItemModel,
     QModelIndex,
-    QObject,
     Qt,
-    QThread,
     Signal,
 )
 from PySide6.QtGui import QBrush, QColor, QFont

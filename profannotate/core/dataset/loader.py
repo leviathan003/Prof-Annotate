@@ -26,7 +26,7 @@ from profannotate.config.constants import (
     YOLO_VAL_DIR,
 )
 from profannotate.config.skeleton import get_active_schema
-from profannotate.utils.image import derive_label_path, is_image_corrupted
+from profannotate.utils.image import derive_label_path
 
 logger = logging.getLogger(__name__)
 

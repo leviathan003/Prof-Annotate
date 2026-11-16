@@ -40,7 +40,7 @@ from profannotate.config.constants import (
     YOLO_VAL_DIR,
 )
 from profannotate.core.annotation.models import ImageAnnotations, Modality
-from profannotate.core.dataset.loader import DatasetIndex, ImageEntry, load_dataset
+from profannotate.core.dataset.loader import DatasetIndex, ImageEntry
 from profannotate.core.dataset.validator import (
     SCENARIO_EMPTY,
     SCENARIO_IMAGES_ONLY_FLAT,
@@ -521,21 +521,21 @@ class MainWindow(QMainWindow):
         ctrl1.activated.connect(
             lambda: self._modality_selector.set_modality_visible(
                 Modality.BBOX,
-                not (Modality.BBOX in self._modality_selector.active_modalities()),
+                Modality.BBOX not in self._modality_selector.active_modalities(),
             )
         )
         ctrl2 = QShortcut(QKeySequence("Ctrl+2"), self)
         ctrl2.activated.connect(
             lambda: self._modality_selector.set_modality_visible(
                 Modality.KEYPOINTS,
-                not (Modality.KEYPOINTS in self._modality_selector.active_modalities()),
+                Modality.KEYPOINTS not in self._modality_selector.active_modalities(),
             )
         )
         ctrl3 = QShortcut(QKeySequence("Ctrl+3"), self)
         ctrl3.activated.connect(
             lambda: self._modality_selector.set_modality_visible(
                 Modality.SEGMENTATION,
-                not (Modality.SEGMENTATION in self._modality_selector.active_modalities()),
+                Modality.SEGMENTATION not in self._modality_selector.active_modalities(),
             )
         )
 
@@ -1440,7 +1440,6 @@ class MainWindow(QMainWindow):
             from profannotate.core.annotation.models import (
                 Annotation,
                 BBox,
-                ImageAnnotations,
                 Keypoint,
                 SegmentationMask,
             )
