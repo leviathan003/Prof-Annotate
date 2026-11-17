@@ -1,23 +1,212 @@
 """
 profannotate/app.py
-Package entry point called by the `profannotate` CLI command.
+Application entry point.
+
+Used by the `profannotate` console script (pyproject `[project.scripts]`), by
+`python -m profannotate.app`, and by the thin `main.py` shim at the repo root
+that the Nuitka builds compile. Living inside the package means wheel / AUR /
+Flatpak installs work without the repo checkout next to them.
 """
 
+import os
 import sys
 from pathlib import Path
 
 
-def main() -> None:
-    import importlib.util
+def _setup_paths() -> None:
+    import sys
 
-    spec = importlib.util.spec_from_file_location(
-        "main",
-        Path(__file__).resolve().parent.parent / "main.py",
+    # _MEIPASS is PyInstaller-only; Nuitka builds set sys.frozen without it.
+    meipass = getattr(sys, "_MEIPASS", None)
+    if getattr(sys, "frozen", False) and meipass:
+        root = Path(meipass)
+    else:
+        # profannotate/app.py -> repo (or bundle) root
+        root = Path(__file__).resolve().parent.parent
+
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+
+
+def _preload_pil() -> None:
+    """Force PIL.Image and all plugins to load in the main thread
+    before any worker threads start. Prevents frozen-import races."""
+    try:
+        import PIL.BmpImagePlugin
+        import PIL.GifImagePlugin
+        import PIL.Image
+        import PIL.JpegImagePlugin
+        import PIL.PngImagePlugin
+        import PIL.PpmImagePlugin
+        import PIL.TiffImagePlugin
+        import PIL.WebPImagePlugin
+
+        PIL.Image.init()  # registers all format plugins
+    except Exception:
+        pass
+
+
+def _redirect_output_to_launch_log() -> None:
+    """Packaged builds started from a launcher/file manager have no terminal:
+    stdout/stderr are closed (Windows GUI exe) or go nowhere. Send them — at the
+    Python *and* C level — to ~/.profannotate/launch.log so native crashes and
+    uncaught tracebacks are recoverable (CI's smoke test greps this file)."""
+    from profannotate.config.constants import APP_CACHE_DIR
+
+    try:
+        if sys.stdout is not None and sys.stdout.isatty():
+            return  # launched from a terminal: keep output visible there
+    except (AttributeError, ValueError):
+        pass
+    try:
+        APP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        log = open(APP_CACHE_DIR / "launch.log", "a", buffering=1, encoding="utf-8")  # noqa: SIM115
+    except OSError:
+        return
+    try:
+        os.dup2(log.fileno(), 1)
+        os.dup2(log.fileno(), 2)
+    except OSError:
+        pass  # no fds 1/2 (Windows GUI subsystem) — Python-level redirect below still works
+    sys.stdout = sys.stderr = log
+
+
+def _configure_runtime_env() -> None:
+    """Environment the old AppImage AppRun used to provide, now done in-process
+    so the bare binary behaves identically on Hyprland / KDE / GNOME / X11."""
+    os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
+    if sys.platform.startswith("linux"):
+        if not os.environ.get("QT_QPA_PLATFORM"):
+            # Native Wayland when available, with an automatic xcb fallback if
+            # the wayland plugin can't connect (e.g. a broken compositor setup).
+            os.environ["QT_QPA_PLATFORM"] = (
+                "wayland;xcb" if os.environ.get("WAYLAND_DISPLAY") else "xcb"
+            )
+        from profannotate.utils.logger import is_packaged
+
+        if is_packaged() and os.path.isdir("/etc/fonts"):
+            os.environ.setdefault("FONTCONFIG_PATH", "/etc/fonts")
+
+
+def main() -> int:
+    _setup_paths()
+
+    from profannotate.utils.logger import is_packaged
+
+    if is_packaged():
+        _redirect_output_to_launch_log()
+    _configure_runtime_env()
+    _preload_pil()
+
+    from PySide6.QtGui import QFont, QFontDatabase, QIcon
+    from PySide6.QtWidgets import QApplication
+
+    from profannotate.config.constants import (
+        APP_NAME,
+        APP_VERSION,
+        FONTS_DIR,
+        ICONS_DIR,
+        STYLES_DIR,
+        WINDOW_MIN_HEIGHT,
+        WINDOW_MIN_WIDTH,
     )
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    sys.exit(mod.main())
+
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
+
+    base_pt = 11
+    screen = app.primaryScreen()
+    if screen:
+        dpi = screen.logicalDotsPerInch()
+        if dpi >= 192:
+            base_pt = 15
+        elif dpi >= 144:
+            base_pt = 13
+        elif dpi >= 120:
+            base_pt = 12
+    scale = base_pt / 11.0
+
+    # Load Ubuntu Sans Mono — only the variable fonts (one upright + one
+    # italic). The variable font covers every weight, so loading the 8 static
+    # TTFs as well is pure startup overhead. This trims 5–8× the font-parse
+    # cost on cold launch.
+    ubuntu_mono_dir = FONTS_DIR / "Ubuntu_Sans_Mono"
+    font_family = None
+
+    if ubuntu_mono_dir.exists():
+        variable_fonts = [
+            ubuntu_mono_dir / "UbuntuSansMono-VariableFont_wght.ttf",
+            ubuntu_mono_dir / "UbuntuSansMono-Italic-VariableFont_wght.ttf",
+        ]
+        for ttf in variable_fonts:
+            if not ttf.exists():
+                continue
+            fid = QFontDatabase.addApplicationFont(str(ttf))
+            if fid != -1 and font_family is None:
+                families = QFontDatabase.applicationFontFamilies(fid)
+                if families:
+                    font_family = families[0]
+
+    base_font = None
+    if font_family:
+        base_font = QFont(font_family, base_pt)
+    else:
+        for family in (
+            "Ubuntu Sans Mono",
+            "Cascadia Code",
+            "JetBrains Mono",
+            "Consolas",
+            "Courier New",
+        ):
+            if QFontDatabase.hasFamily(family):
+                base_font = QFont(family, base_pt)
+                break
+    if base_font is not None:
+        base_font.setWeight(QFont.Weight.Medium)
+        app.setFont(base_font)
+
+    # Apply QSS theme — scale font-size declarations to match the chosen base.
+    qss_path = STYLES_DIR / "dark_theme.qss"
+    if qss_path.exists():
+        import re
+
+        qss_text = qss_path.read_text(encoding="utf-8")
+
+        def _scale_px(match: "re.Match[str]") -> str:
+            px = int(match.group(1))
+            return f"font-size: {max(8, round(px * scale))}px"
+
+        qss_text = re.sub(r"font-size:\s*(\d+)px", _scale_px, qss_text)
+        app.setStyleSheet(qss_text)
+
+    icon_path = ICONS_DIR / "profannotate.png"
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
+
+    from profannotate.ui.dialogs.splash_screen import SplashScreen
+    from profannotate.ui.main_window import MainWindow
+    from profannotate.ui.prof_watcher import install_prof_watcher
+
+    # Holds a hard reference so Qt doesn't garbage-collect the filter.
+    _prof_watcher = install_prof_watcher(app)  # noqa: F841
+
+    window = MainWindow()
+    window.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+
+    splash = SplashScreen(duration_ms=1400)
+
+    def _reveal_main_window() -> None:
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        # Tutorial fires only on first run (or via the in-app replay button).
+        window.maybe_show_first_run_tutorial()
+
+    splash.start(on_dismiss=_reveal_main_window)
+
+    return app.exec()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

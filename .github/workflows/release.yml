@@ -1,7 +1,7 @@
 name: Build & Release
 
-# Push to main          -> build all three AppImages + smoke test, upload as artifacts.
-# Push a tag like v1.2.0 -> build + publish a GitHub Release with all three attached.
+# Push to main          -> test, build the Linux binary + Windows exe, smoke test, upload artifacts.
+# Push a tag like v2.0.0 -> same, then publish a GitHub Release with both attached.
 # Manual run (Actions tab) -> build + artifacts.
 on:
   push:
@@ -17,16 +17,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: build (${{ matrix.variant }})
-    runs-on: ubuntu-latest
-    # Build in a low-glibc image (glibc 2.28) so the AppImages run on a wide range
-    # of distros: Debian 10+, Ubuntu 18.04→24.04+, Mint, Fedora, RHEL 8+, Arch, etc.
-    container: quay.io/pypa/manylinux_2_28_x86_64
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        variant: [cpu, gpu-cuda12, gpu-cuda11]
+        os: [ubuntu-latest, windows-latest]
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Qt runtime libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+
+      - name: Install package + dev extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint (ruff)
+        run: ruff check profannotate tests build
+
+      - name: Tests
+        run: pytest -m "not bench" --cov=profannotate --cov-report=term-missing:skip-covered
+
+  build:
+    name: build-linux
+    needs: test
+    runs-on: ubuntu-latest
+    # Build in a low-glibc image (glibc 2.28) so the binary runs on a wide range
+    # of distros: Debian 10+, Ubuntu 18.04→24.04+, Mint, Fedora, RHEL 8+, Arch, etc.
+    container: quay.io/pypa/manylinux_2_28_x86_64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,46 +69,44 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /github/home/.cache/ccache
-          key: ccache-${{ matrix.variant }}-${{ hashFiles('pyproject.toml') }}
+          key: ccache-linux-${{ hashFiles('pyproject.toml') }}
           restore-keys: |
-            ccache-${{ matrix.variant }}-
+            ccache-linux-
             ccache-
 
-      - name: Build AppImage (${{ matrix.variant }})
-        run: bash build/_build_inside_container.sh ${{ matrix.variant }}
+      - name: Build portable binary
+        run: bash build/_build_inside_container.sh
 
-      - name: Smoke test (headless, host has no GPU -> CPU fallback)
+      - name: Smoke test (headless)
         run: |
           set -e
-          APP="ProfAnnotate-${{ matrix.variant }}-x86_64.AppImage"
+          APP="ProfAnnotate-linux-x86_64"
           chmod +x "$APP"
-          export QT_QPA_PLATFORM=offscreen APPIMAGE_EXTRACT_AND_RUN=1
+          export QT_QPA_PLATFORM=offscreen
           export HOME="$PWD/_smoke_home"
           mkdir -p "$HOME"
           # GUI app runs an event loop; let it start then kill it with timeout.
+          # stdout is not a TTY here, so the app writes ~/.profannotate/launch.log.
           timeout 45 "./$APP" || true
           LOG="$HOME/.profannotate/launch.log"
           echo "----- launch.log -----"; cat "$LOG" 2>/dev/null || echo "(no launch log produced)"
           if [ -f "$LOG" ] && grep -qiE "Traceback|ModuleNotFoundError|ImportError|cannot open shared object|symbol lookup error|core dumped" "$LOG"; then
-            echo "::error::Smoke test failed for ${{ matrix.variant }} — fatal error in launch log"
+            echo "::error::Smoke test failed — fatal error in launch log"
             exit 1
           fi
-          echo "Smoke test OK: ${{ matrix.variant }} started cleanly"
+          echo "Smoke test OK: binary started cleanly"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ProfAnnotate-${{ matrix.variant }}
-          path: ProfAnnotate-${{ matrix.variant }}-x86_64.AppImage
+          name: ProfAnnotate-linux-x86_64
+          path: ProfAnnotate-linux-x86_64
           if-no-files-found: error
 
   build-windows:
-    name: build-windows (${{ matrix.variant }})
+    name: build-windows
+    needs: test
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [cpu, gpu-cuda12]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -87,32 +119,31 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          pip install -e .
-          pip install nuitka ordered-set zstandard
+          pip install -e ".[build]"
 
-      - name: Build exe (${{ matrix.variant }})
-        run: python build/build_windows.py ${{ matrix.variant }}
+      - name: Build exe
+        run: python build/build_windows.py
 
-      - name: Smoke test (headless, host has no GPU -> CPU fallback)
+      - name: Smoke test (headless)
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = 'offscreen'
-          $exe = ".\ProfAnnotate-${{ matrix.variant }}-windows-x64.exe"
+          $exe = ".\ProfAnnotate-windows-x64.exe"
           # Onefile exes self-extract on launch; give it time to start the Qt loop.
           $p = Start-Process -FilePath $exe -PassThru
           Start-Sleep -Seconds 30
           if ($p.HasExited -and $p.ExitCode -ne 0) {
-            Write-Error "Smoke test failed for ${{ matrix.variant }} — exited with $($p.ExitCode)"
+            Write-Error "Smoke test failed — exited with $($p.ExitCode)"
             exit 1
           }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-          Write-Host "Smoke test OK: ${{ matrix.variant }} started cleanly"
+          Write-Host "Smoke test OK: exe started cleanly"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ProfAnnotate-${{ matrix.variant }}-windows
-          path: ProfAnnotate-${{ matrix.variant }}-windows-x64.exe
+          name: ProfAnnotate-windows-x64
+          path: ProfAnnotate-windows-x64.exe
           if-no-files-found: error
 
   release:
@@ -121,50 +152,47 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Download all AppImages
+      - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
-      - name: List artifacts
-        run: ls -lh dist
+      - name: Checksums
+        run: |
+          cd dist
+          chmod +x ProfAnnotate-linux-x86_64
+          sha256sum ProfAnnotate-linux-x86_64 ProfAnnotate-windows-x64.exe > SHA256SUMS
+          ls -lh; cat SHA256SUMS
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/ProfAnnotate-*-x86_64.AppImage
-            dist/ProfAnnotate-*-windows-x64.exe
+            dist/ProfAnnotate-linux-x86_64
+            dist/ProfAnnotate-windows-x64.exe
+            dist/SHA256SUMS
           generate_release_notes: true
           body: |
             ## Prof Annotate ${{ github.ref_name }}
 
-            ### Linux — which AppImage should I download?
+            Two portable downloads, both CPU-only (no GPU or drivers needed):
 
-            | File | Use it if… |
-            |------|------------|
-            | **ProfAnnotate-cpu-x86_64.AppImage** | **Recommended for most people.** Works on any x86_64 Linux (no GPU needed). |
-            | ProfAnnotate-gpu-cuda12-x86_64.AppImage | You have a modern NVIDIA GPU with driver ≥ R525 and CUDA 12 / cuDNN 9 installed. |
-            | ProfAnnotate-gpu-cuda11-x86_64.AppImage | You have a legacy NVIDIA GPU with CUDA 11.8 / cuDNN 8 installed. |
+            | File | Platform |
+            |------|----------|
+            | **ProfAnnotate-linux-x86_64** | Any x86_64 Linux with glibc ≥ 2.28 (Ubuntu 18.04+, Debian 10+, Fedora, Arch, …) on Hyprland, KDE, GNOME or X11 |
+            | **ProfAnnotate-windows-x64.exe** | Windows 10 / 11 x64 |
 
-            ### Windows — which .exe should I download?
-
-            | File | Use it if… |
-            |------|------------|
-            | **ProfAnnotate-cpu-windows-x64.exe** | **Recommended for most people.** Works on any Windows x64 machine (no GPU needed). |
-            | ProfAnnotate-gpu-cuda12-windows-x64.exe | You have a modern NVIDIA GPU with CUDA 12 / cuDNN 9 installed. |
-
-            Both GPU builds **fall back to CPU automatically** if the host CUDA libraries
-            are missing — so when in doubt, the CPU build is the safe choice. The Windows
-            builds are portable single files: just download and run (no installation). On
-            first launch, Windows SmartScreen may warn about an unsigned app — choose
-            **More info → Run anyway**.
-
-            **Linux compatibility:** x86_64 only · glibc ≥ 2.28 (built on manylinux_2_28) ·
-            needs `libfuse2`, or run with `--appimage-extract-and-run`.
+            ### Linux
 
             ```bash
-            chmod +x ProfAnnotate-cpu-x86_64.AppImage
-            ./ProfAnnotate-cpu-x86_64.AppImage
+            chmod +x ProfAnnotate-linux-x86_64
+            ./ProfAnnotate-linux-x86_64
             ```
+
+            ### Windows
+
+            Download and double-click — no installation. On first launch SmartScreen may
+            warn about an unsigned app: choose **More info → Run anyway**.
+
+            Verify downloads with `SHA256SUMS`.

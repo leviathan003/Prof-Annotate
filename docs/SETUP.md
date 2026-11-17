@@ -11,7 +11,7 @@ Following are the steps for the same:
 bash
 
 python3 -m venv .venv
-source .venv/bin/activate        # Linux / macOS
+source .venv/bin/activate        # Linux
 .venv\Scripts\activate           # Windows
 ```
 1.3. Upgrade pip
@@ -22,31 +22,22 @@ pip install --upgrade pip
 ```
 1.4. Install dependencies
 
-CPU-only (default):
+Prof Annotate runs inference on the CPU (no GPU or CUDA needed):
 ```
 bash
 
 pip install -r requirements.txt
-```
-GPU (CUDA) — replaces the CPU onnxruntime:
-
-```
-bash
-
-pip install -r requirements.txt
-pip uninstall -y onnxruntime
-pip install onnxruntime-gpu>=1.17.0
 ```
 
 1.5. Place the ONNX model
 
-Download or copy yolo11n_segpose.onnx into the models/ directory:
+Download or copy wb_s_full100_best.onnx into the models/ directory:
 ```
 bash
 
 profannotate/
 └── models/
-    └── yolo11n_segpose.onnx # Currently included in the repository
+    └── wb_s_full100_best.onnx # Currently included in the repository
 ```
 The application will start without it, but auto-annotation will not work.
 1.6. Run
@@ -59,28 +50,22 @@ python main.py
 ```
 bash
 
-bash scripts/setup.sh                # auto: gpu-cuda12 if an NVIDIA GPU is found, else cpu
-bash scripts/setup.sh --cpu          # force CPU-only onnxruntime (universal)
-bash scripts/setup.sh --gpu          # modern NVIDIA: onnxruntime-gpu, CUDA 12 / cuDNN 9
-bash scripts/setup.sh --gpu-cuda12   # same as --gpu
-bash scripts/setup.sh --gpu-cuda11   # legacy NVIDIA: onnxruntime-gpu 1.18, CUDA 11.8 / cuDNN 8
-bash scripts/setup.sh --dev          # + dev tools (pytest, black, ruff)
-bash scripts/setup.sh --gpu --dev
+bash scripts/setup.sh          # runtime dependencies into ./.venv
+bash scripts/setup.sh --dev    # + dev tools (pytest, pytest-qt, pytest-cov, ruff)
 ```
 
-3. Using the installed AppImage binary: If the user has downloaded an AppImage binary from the Releases section, then they may double click on the binary file to start it. If the binary file is not starting even after double clicking it, please open a terminal window in the same folder and type in the following:
+3. Using the prebuilt binaries: download the file for your platform from the Releases section.
+
+- **Linux** — `ProfAnnotate-linux-x86_64`, a single portable executable for any x86_64 distro with glibc 2.28 or newer (Ubuntu 18.04+, Debian 10+, Fedora, Arch, …), on Hyprland, KDE, GNOME or X11. Mark it executable once, then double-click it or run it from a terminal:
 ```
 bash
 
-chmod +x ProfAnnotate-cpu-x86_64.AppImage #For cpu build
-chmod +x ProfAnnotate-gpu-cuda12-x86_64.AppImage #For cuda12 build
-chmod +x ProfAnnotate-gpu-cuda11-x86_64.AppImage #For cuda11 build
+chmod +x ProfAnnotate-linux-x86_64
+./ProfAnnotate-linux-x86_64
 ```
-to allow executable permissions to the binary. The user can now double click on the binary to start it.
+- **Windows** — `ProfAnnotate-windows-x64.exe`, a single portable executable. Download and double-click; if SmartScreen warns about an unsigned app, choose *More info → Run anyway*.
 
-The releases are of three variants, CPU, GPU(CUDA 12) and GPU(CUDA 11 - for older devices). The CPU build is the universal build, it is made to run on any machine with a Linux distro that is x86_64. However the functioning is only been tested on Ubuntu, Debian and Arch variants with testing on other variants like Fedora, RHEL, to be tested. The user is welcome to try it out and raise any issues regarding the same. 
-
-However there must not be a misconception that the GPU builds will not work on CPU only machines, they are build with in-built fallback mechanisms to CPU mode if a GPU is not detected.
+Both builds are CPU-only and need no GPU, drivers or installation.
 
 After complete setup the user will be greeted by the following splashscreen on starting the application.
 

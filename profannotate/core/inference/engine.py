@@ -1,24 +1,25 @@
 """
 profannotate/core/inference/engine.py
-ONNX Runtime wrapper. GPU auto-detect with clean CPU fallback.
+ONNX Runtime wrapper (CPU execution provider only).
 Load/unload lifecycle. Never called from UI thread.
 """
 
 from __future__ import annotations
 
 import contextlib
-import io
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
 
 from profannotate.config.constants import (
+    INFERENCE_THREADS,
     MODEL_INPUT_SIZE,
     ONNX_MODEL_PATH,
-    ONNX_PROVIDERS_PRIORITY,
+    ONNX_PROVIDERS,
 )
 
 logger = logging.getLogger(__name__)
@@ -46,21 +47,49 @@ def _suppress_stderr():
         devnull.close()
 
 
-def _make_session_opts():
+def resolve_num_threads(requested: int | None = None) -> int:
+    """Intra-op thread count to hand to onnxruntime.
+
+    0 means "let onnxruntime decide" (it uses the physical core count). A
+    positive request is clamped to the CPUs this process may actually run on,
+    so a container/cgroup-limited or taskset-pinned process doesn't oversubscribe.
+    The PROFANNOTATE_THREADS environment variable overrides the default.
+    """
+    if requested is None:
+        env = os.environ.get("PROFANNOTATE_THREADS", "").strip()
+        try:
+            requested = int(env) if env else INFERENCE_THREADS
+        except ValueError:
+            logger.warning("Ignoring invalid PROFANNOTATE_THREADS=%r", env)
+            requested = INFERENCE_THREADS
+    if requested <= 0:
+        return 0
+    try:
+        usable = len(os.sched_getaffinity(0))  # Linux: honours affinity / cgroups
+    except (AttributeError, OSError):
+        usable = os.cpu_count() or 1
+    return max(1, min(requested, usable))
+
+
+def _make_session_opts(num_threads: int | None = None):
     import onnxruntime as ort
 
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.enable_cpu_mem_arena = False
-    opts.intra_op_num_threads = 0
-    opts.inter_op_num_threads = 0
+    opts.intra_op_num_threads = resolve_num_threads(num_threads)
+    opts.inter_op_num_threads = 1  # single model, sequential graph: no inter-op parallelism
+    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     opts.log_severity_level = 3
     return opts
 
 
 class InferenceEngine:
-    def __init__(self, model_path: str | Path = ONNX_MODEL_PATH) -> None:
+    def __init__(
+        self, model_path: str | Path = ONNX_MODEL_PATH, num_threads: int | None = None
+    ) -> None:
         self._model_path = Path(model_path)
+        self._num_threads = num_threads
         self._session = None
         self._input_name: Optional[str] = None
         self._active_provider: Optional[str] = None
@@ -75,42 +104,28 @@ class InferenceEngine:
 
         import onnxruntime as ort
 
-        # Build candidate provider lists in priority order, always ending with CPU
-        with _suppress_stderr():
-            available = set(ort.get_available_providers())
-
-        candidates = [
-            p for p in ONNX_PROVIDERS_PRIORITY if p in available and p != "CPUExecutionProvider"
-        ]
-
-        # Try hardware providers first, then pure CPU — first success wins
-        attempts = [[p, "CPUExecutionProvider"] for p in candidates] + [["CPUExecutionProvider"]]
-
-        last_exc = None
-        for provider_list in attempts:
-            try:
-                with _suppress_stderr():
-                    session = ort.InferenceSession(
-                        str(self._model_path),
-                        sess_options=_make_session_opts(),
-                        providers=provider_list,
-                    )
-                self._session = session
-                self._input_name = session.get_inputs()[0].name
-                self._active_provider = session.get_providers()[0]
-                logger.info(
-                    "Model loaded: %s | provider: %s",
-                    self._model_path.name,
-                    self._active_provider,
+        opts = _make_session_opts(self._num_threads)
+        try:
+            with _suppress_stderr():
+                session = ort.InferenceSession(
+                    str(self._model_path),
+                    sess_options=opts,
+                    providers=list(ONNX_PROVIDERS),
                 )
-                self._activate_schema_from_model(session)
-                self._read_head_layout(session)
-                return
-            except Exception as exc:
-                last_exc = exc
-                logger.debug("Provider list %s failed: %s — trying next.", provider_list, exc)
+        except Exception as exc:
+            raise RuntimeError(f"Failed to load model {self._model_path.name}: {exc}") from exc
 
-        raise RuntimeError(f"Failed to load model on any provider: {last_exc}") from last_exc
+        self._session = session
+        self._input_name = session.get_inputs()[0].name
+        self._active_provider = session.get_providers()[0]
+        logger.info(
+            "Model loaded: %s | provider: %s | intra-op threads: %s",
+            self._model_path.name,
+            self._active_provider,
+            opts.intra_op_num_threads or "auto",
+        )
+        self._activate_schema_from_model(session)
+        self._read_head_layout(session)
 
     def _read_head_layout(self, session) -> None:
         """Cache nc/nm from model metadata so postprocess decodes the right
@@ -179,12 +194,14 @@ class InferenceEngine:
         import gc
 
         gc.collect()
-        try:
-            import ctypes
+        if sys.platform.startswith("linux"):
+            # Hand freed arena pages back to the OS (glibc only; no-op elsewhere).
+            try:
+                import ctypes
 
-            ctypes.CDLL("libc.so.6").malloc_trim(0)
-        except Exception:
-            pass
+                ctypes.CDLL("libc.so.6").malloc_trim(0)
+            except Exception:
+                pass
         logger.info("Model unloaded.")
 
     @property

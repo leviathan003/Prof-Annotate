@@ -2,11 +2,11 @@
 # build/_build_inside_container.sh
 # Runs INSIDE a low-glibc build container (default: manylinux_2_28_x86_64).
 # Installs Qt/X11 build deps, creates a venv, installs the package + Nuitka, then
-# invokes build_appimage.sh for each requested variant. Shared by the local
-# wrapper (build_in_container.sh) and the GitHub Actions workflow.
+# invokes build_linux.sh to produce the portable CPU-only binary. Shared by the
+# local wrapper (build_in_container.sh) and the GitHub Actions workflow.
 #
 # Usage (inside container):
-#   bash build/_build_inside_container.sh [cpu|gpu-cuda12|gpu-cuda11|all ...]
+#   bash build/_build_inside_container.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,12 +15,15 @@ ROOT="$(dirname "$SCRIPT_DIR")"
 source "$SCRIPT_DIR/_log.sh"
 log_init "$ROOT/build"
 
-# ── Variants (positional). None or "all" -> all three. ────────────────────────
-VARIANTS=("$@")
-if [ "${#VARIANTS[@]}" -eq 0 ] || [ "${VARIANTS[0]}" = all ]; then
-    VARIANTS=(cpu gpu-cuda12 gpu-cuda11)
-fi
-step "Container build for variants: ${VARIANTS[*]}"
+# v1 accepted variant names here; v2 is CPU-only. Tolerate `cpu`/`all`, refuse GPU.
+for arg in "$@"; do
+    case "$arg" in
+        cpu|all) ;;
+        gpu-cuda12|gpu-cuda11) die "GPU builds were removed in v2 (CPU-only)" ;;
+        *) die "unknown argument '$arg'" ;;
+    esac
+done
+step "Container build (CPU-only portable binary)"
 log "glibc: $(ldd --version 2>/dev/null | head -1 || echo unknown)"
 
 # ── System libraries so Nuitka can detect + bundle the Qt/X11 runtime deps ─────
@@ -98,32 +101,24 @@ step "Creating build venv + installing deps"
 # shellcheck disable=SC1091
 source "$VENV/bin/activate"
 run "upgrade pip"        pip install --quiet --upgrade pip setuptools wheel || die "pip upgrade failed"
-run "install package"    pip install --quiet -e "$ROOT" || die "editable install failed (check pyproject.toml)"
-run "install nuitka"     pip install --quiet nuitka ordered-set zstandard || die "nuitka install failed"
+run "install package"    pip install --quiet -e "$ROOT[build]" || die "editable install failed (check pyproject.toml)"
 ok "build environment ready"
 
-export CONDA_PREFIX="$VENV"   # build_appimage.sh keys on this for its Python
-export CI=true                # forces the FUSE-free appimagetool path
+export VIRTUAL_ENV="$VENV"    # build_linux.sh builds with this env's Python
 
-# ── Build each variant ─────────────────────────────────────────────────────────
-for v in "${VARIANTS[@]}"; do
-    case "$v" in
-        cpu|gpu-cuda12|gpu-cuda11) ;;
-        *) die "unknown variant '$v' (expected cpu|gpu-cuda12|gpu-cuda11|all)" ;;
-    esac
-    step "Building variant: $v"
-    bash "$SCRIPT_DIR/build_appimage.sh" "--$v" || die "build failed for variant '$v'"
-done
+step "Building portable binary"
+bash "$SCRIPT_DIR/build_linux.sh" || die "Linux build failed"
 
 # ── Hand build artifacts back to the host user (container runs as root) ─────────
 if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then
     chown -R "$HOST_UID:$HOST_GID" \
-        "$ROOT"/ProfAnnotate-*.AppImage \
+        "$ROOT"/ProfAnnotate-linux-* \
         "$ROOT/dist_nuitka" \
         "$ROOT"/*.egg-info \
         "$ROOT/build/logs" \
-        "$ROOT"/build/patchelf-0.17.2* 2>/dev/null || true
+        "$ROOT/build/icons" \
+        "$ROOT/build/.tools" 2>/dev/null || true
 fi
 
 step "Container build complete"
-ls -lh "$ROOT"/ProfAnnotate-*.AppImage 2>/dev/null || warn "no artifacts found"
+ls -lh "$ROOT"/ProfAnnotate-linux-* 2>/dev/null || warn "no artifacts found"

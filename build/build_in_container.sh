@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
 # build/build_in_container.sh
-# Build portable AppImages inside a low-glibc container (default:
+# Build the portable Linux binary inside a low-glibc container (default:
 # manylinux_2_28_x86_64, glibc 2.28) so the result runs on a wide range of
 # distros — Debian 10+, Ubuntu 18.04→24.04+, Mint, Fedora, RHEL 8+, Arch/CachyOS,
-# and other rolling releases.
+# and other rolling releases. CPU-only.
 #
 # Usage:
-#   bash build/build_in_container.sh                 # all three variants (default)
-#   bash build/build_in_container.sh --all
-#   bash build/build_in_container.sh --cpu
-#   bash build/build_in_container.sh --gpu-cuda12
-#   bash build/build_in_container.sh --gpu-cuda11
+#   bash build/build_in_container.sh
 #   bash build/build_in_container.sh --image <docker-image>
-#   bash build/build_in_container.sh --arch aarch64 --cpu
+#   bash build/build_in_container.sh --arch aarch64
 #     (cross-arch needs binfmt once: docker run --privileged --rm tonistiigi/binfmt --install arm64)
 set -euo pipefail
 
@@ -23,13 +19,10 @@ source "$SCRIPT_DIR/_log.sh"
 log_init "$ROOT/build"
 
 IMAGE="quay.io/pypa/manylinux_2_28_x86_64"
-VARIANTS=()
 while [ $# -gt 0 ]; do
     case "$1" in
-        --cpu)              VARIANTS+=(cpu) ;;
-        --gpu|--gpu-cuda12) VARIANTS+=(gpu-cuda12) ;;
-        --gpu-cuda11)       VARIANTS+=(gpu-cuda11) ;;
-        --all)              VARIANTS=(cpu gpu-cuda12 gpu-cuda11) ;;
+        --cpu|--all)        ;;  # v1 compatibility: CPU is the only build now
+        --gpu|--gpu-cuda12|--gpu-cuda11) die "GPU builds were removed in v2 (CPU-only)" ;;
         --image)            shift; IMAGE="${1:-}"; [ -n "$IMAGE" ] || die "--image needs an argument" ;;
         --arch)             shift; [ -n "${1:-}" ] || die "--arch needs an argument (x86_64|aarch64)"; IMAGE="quay.io/pypa/manylinux_2_28_$1" ;;
         -h|--help)
@@ -38,11 +31,8 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[ "${#VARIANTS[@]}" -eq 0 ] && VARIANTS=(cpu gpu-cuda12 gpu-cuda11)
-
 step "Containerized build"
 log "image    : $IMAGE"
-log "variants : ${VARIANTS[*]}"
 log "repo     : $ROOT"
 
 # ── Docker availability ────────────────────────────────────────────────────────
@@ -61,7 +51,7 @@ if ! command -v docker >/dev/null 2>&1; then
     sudo pacman -S --needed docker && sudo systemctl enable --now docker
 
 Alternative without containers (uses host glibc — less portable):
-    bash scripts/setup.sh   # or activate an env, then: bash build/build_appimage.sh
+    bash scripts/setup.sh   # or activate an env, then: bash build/build_linux.sh
 EOF
     die "docker is required for build_in_container.sh"
 fi
@@ -93,11 +83,11 @@ if ! run "docker run ($IMAGE)" docker run --rm \
         -e HOST_GID="$(id -g)" \
         -e BUILD_LOG="/work/build/logs/container-build.log" \
         "$IMAGE" \
-        bash /work/build/_build_inside_container.sh "${VARIANTS[@]}"; then
+        bash /work/build/_build_inside_container.sh; then
     manual "The containerized build failed — common causes" <<EOF
 1. Image pull failed (no network / proxy): pre-pull with
      docker pull $IMAGE
-2. Disk space: Nuitka + 3 variants needs several GB. Check 'df -h' and
+2. Disk space: a Nuitka build needs several GB. Check 'df -h' and
      docker system prune
 3. Inspect the detailed log written inside the repo:
      build/logs/container-build.log
@@ -107,4 +97,4 @@ EOF
 fi
 
 step "Done"
-ls -lh "$ROOT"/ProfAnnotate-*.AppImage 2>/dev/null || warn "no AppImage artifacts found"
+ls -lh "$ROOT"/ProfAnnotate-linux-* 2>/dev/null || warn "no binary artifacts found"

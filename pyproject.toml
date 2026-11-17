@@ -20,13 +20,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# GPU acceleration via onnxruntime-gpu. CUDA runtime libraries (cudnn/cublas/cudart)
-# are provided by the host, not pulled in here; the app falls back to CPU if absent.
-gpu-cuda12 = ["onnxruntime-gpu>=1.19,<2"]   # modern NVIDIA: CUDA 12 / cuDNN 9 (driver R525+)
-gpu-cuda11 = ["onnxruntime-gpu==1.18.1"]    # legacy NVIDIA: CUDA 11.8 / cuDNN 8
-gpu-cuda = ["onnxruntime-gpu>=1.19,<2"]     # alias for gpu-cuda12
-dev = ["pytest>=8.0.0", "pytest-qt>=4.3.1", "black>=24.0.0", "ruff>=0.3.0"]
-build = ["nuitka>=2.0", "ordered-set", "zstandard"]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-qt>=4.3.1",
+    "pytest-cov>=5.0.0",
+    "pytest-timeout>=2.3.0",
+    "black>=24.0.0",
+    "ruff>=0.3.0",
+]
+# Nuitka is pinned to a major version: CLI option names change between majors
+# (e.g. --linux-icon -> --linux-app-icon in 4.x).
+build = ["nuitka>=4.3,<5", "ordered-set", "zstandard"]
 
 [project.scripts]
 profannotate = "profannotate.app:main"
@@ -41,7 +45,26 @@ target-version = ["py310", "py311", "py312"]
 
 [tool.ruff]
 line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+# Explicit, pinned rule set so CI results don't drift with ruff's defaults.
+# Pyflakes + the error-class pycodestyle rules gate CI; stricter families
+# (UP, B, SIM, BLE …) are adopted module-by-module as code is refactored.
+select = ["E4", "E7", "E9", "F"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 qt_api = "pyside6"
+timeout = 60
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: long-running test (seconds, not milliseconds)",
+    "gui: needs a QApplication (runs offscreen)",
+    "git: needs the git CLI; skipped when git is not installed",
+    "bench: performance benchmark; excluded from the default CI run",
+]
+
+[tool.coverage.run]
+source = ["profannotate"]
+omit = ["profannotate/ui/tutorial.py"]

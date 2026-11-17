@@ -6,7 +6,7 @@ All app-wide constants. No magic numbers anywhere else in the codebase.
 import sys as _sys
 from pathlib import Path
 
-# _MEIPASS is PyInstaller-only; Nuitka/AppImage builds set sys.frozen
+# _MEIPASS is PyInstaller-only; Nuitka builds may set sys.frozen
 # without it, so an unguarded access crashes the frozen app at import.
 _MEIPASS = getattr(_sys, "_MEIPASS", None)
 if getattr(_sys, "frozen", False) and _MEIPASS:
@@ -16,6 +16,13 @@ else:
 
 APP_NAME = "Prof Annotate"
 APP_VERSION = "1.1.0"
+# Reverse-DNS application id. Must match, everywhere and exactly: the .desktop
+# file name, StartupWMClass, the Wayland app_id (QGuiApplication
+# .setDesktopFileName), the hicolor icon name, AppStream metainfo, the Flatpak
+# app-id and the Windows AppUserModelID.
+APP_ID = "io.github.leviathan003.ProfAnnotate"
+APP_ORGANIZATION = "leviathan003"
+APP_ORGANIZATION_DOMAIN = "github.io"
 APP_DOCS_URL = "https://profannotate.readthedocs.io"
 
 ASSETS_DIR = _PACKAGE_ROOT / "assets"
@@ -49,11 +56,11 @@ KEYPOINT_BBOX_PADDING = 0.02
 # but uncertain (1), == 0 / absent → not labeled (0).
 KEYPOINT_VIS_THRESHOLD = 0.5
 
-ONNX_PROVIDERS_PRIORITY = [
-    "CUDAExecutionProvider",
-    "DirectMLExecutionProvider",
-    "CPUExecutionProvider",
-]
+# CPU-only by design (v2): one portable build, no CUDA/DirectML variants.
+ONNX_PROVIDERS = ("CPUExecutionProvider",)
+# Intra-op threads for inference. 0 = onnxruntime default (physical cores).
+# Overridable via the PROFANNOTATE_THREADS env var (and the settings dialog later).
+INFERENCE_THREADS = 0
 
 YOLO_VERSION = "yolo11"
 YOLO_LABEL_EXT = ".txt"

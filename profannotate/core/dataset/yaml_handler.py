@@ -264,4 +264,8 @@ def _detect_classes(root: Path) -> list[str]:
         except OSError:
             pass
 
-    return [f"class_{i}" for i in sorted(ids)]
+    # YOLO class ids index into `names`, so the list must be dense 0..max_id —
+    # ids {0, 2} need 3 names (nc=3), otherwise class 2 is out of range at train time.
+    if not ids:
+        return []
+    return [f"class_{i}" for i in range(max(ids) + 1)]

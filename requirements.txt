@@ -1,9 +1,8 @@
-# Runtime dependencies for Prof Annotate (CPU).
+# Runtime dependencies for Prof Annotate (CPU-only).
 # Mirrors [project].dependencies in pyproject.toml.
 # Preferred install:  pip install -e .   (or: bash scripts/setup.sh)
 #
-# GPU acceleration:   pip install -e ".[gpu-cuda]"   (swaps in onnxruntime-gpu)
-# Dev tools:          pip install -e ".[dev]"        (pytest, pytest-qt, black, ruff)
+# Dev tools:          pip install -e ".[dev]"        (pytest, pytest-qt, pytest-cov, ruff)
 
 PySide6>=6.6.0
 onnxruntime>=1.17.0

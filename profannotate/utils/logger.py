@@ -6,15 +6,13 @@ Centralised logging setup.
 from __future__ import annotations
 
 import logging
-import os
 import sys
-from pathlib import Path
 
 from profannotate.config.constants import APP_CACHE_DIR
 
 
-def _is_packaged() -> bool:
-    """True when running as a frozen/packaged build (Nuitka onefile, AppImage).
+def is_packaged() -> bool:
+    """True when running as a frozen/packaged build (Nuitka onefile binary/exe).
 
     In packaged builds we never write to the console — all user-facing
     information is surfaced through the UI instead. Logs still go to the
@@ -22,17 +20,15 @@ def _is_packaged() -> bool:
     """
     if "__compiled__" in globals():  # set in every Nuitka-compiled module
         return True
-    if getattr(sys, "frozen", False):
-        return True
-    # AppImage runtime exports these into the environment.
-    return bool(os.environ.get("APPIMAGE") or os.environ.get("APPDIR"))
+    return bool(getattr(sys, "frozen", False))
+
 
 
 def setup_logging(level: int = logging.INFO) -> None:
     fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
     datefmt = "%H:%M:%S"
 
-    # File log always; console log only in unpackaged (dev) runs so AppImage
+    # File log always; console log only in unpackaged (dev) runs so packaged
     # builds stay silent on stdout/stderr.
     handlers: list[logging.Handler] = []
     try:
@@ -43,7 +39,7 @@ def setup_logging(level: int = logging.INFO) -> None:
         handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
     except OSError:
         pass
-    if not _is_packaged() or not handlers:
+    if not is_packaged() or not handlers:
         handlers.append(logging.StreamHandler(sys.stdout))
 
     logging.basicConfig(level=level, format=fmt, datefmt=datefmt, handlers=handlers)

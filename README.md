@@ -4,9 +4,9 @@
 
 Prof Annotate is a terminal style software made with PySide6, for making a easier approach to data annotation for human datasets. Currently focused on human only datasets, working with detection, pose and segmentation, I plan to add more features and support for other datasets as well. The focus point arises as the auto-annotation model (a custom YOLO11 whole-body seg-pose model) is primarily trained on human datasets, therefore can only auto annotate human images but with some caveats in accuracy due to its lightweight nature. However if the user wishes they can manually annotate any image according to their use case for detection, classification and segmentation, for pose there are 133 whole-body keypoints (COCO-WholeBody: body, face, hands and feet) that are made with human pose kpts in mind, they will be subject to improvement in upcoming updates. 
 
-The build has been made on CachyOS (Arch-based, x86_64), but the AppImages in the Releases section can be downloaded and run on Ubuntu/Debian based distros as well. I have not tested it on Fedora machines but I think that will work just as well. Please refer to the releases section to find the appropriate AppImage binary to install according to your machine.
+Releases ship two portable, CPU-only downloads: a single Linux x86_64 binary (`ProfAnnotate-linux-x86_64`, any distro with glibc ≥ 2.28 — Hyprland, KDE, GNOME or X11) and a single Windows executable. No GPU, drivers or installation needed.
 
-**Windows:** prebuilt portable `.exe` files (CPU and GPU/CUDA 12) are published in the Releases section as well — just download and run, no installation needed. They are built automatically on Windows runners via GitHub Actions; to build one locally see [Building on Windows](#building-on-windows).
+**Windows:** the prebuilt portable `ProfAnnotate-windows-x64.exe` is published in the Releases section — just download and run. Both binaries are built automatically via GitHub Actions; to build one locally see [Building the binaries](#building-the-binaries).
 
 Currently the build doesnt support aarch64(Raspberry Pi devices), but that is a future target to achieve as well.
 
@@ -15,8 +15,7 @@ Currently the build doesnt support aarch64(Raspberry Pi devices), but that is a 
 - Python >= 3.10
 - pip >= 23
 - Git
-- Linux (AppImage build), Windows, or macOS
-- (Optional) NVIDIA GPU + CUDA 11.8+ for GPU-accelerated inference
+- Linux x86_64 or Windows x64 (inference runs on the CPU; no GPU required)
 
 ---
 
@@ -42,7 +41,7 @@ python main.py
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate        # Linux / macOS
+source .venv/bin/activate        # Linux
 .venv\Scripts\activate           # Windows
 ```
 
@@ -54,16 +53,8 @@ pip install --upgrade pip
 
 ### 3. Install dependencies
 
-CPU-only (default):
 ```bash
-pip install -e .
-```
-
-GPU (CUDA) — replaces the CPU onnxruntime:
-```bash
-pip install -e .
-pip uninstall -y onnxruntime
-pip install onnxruntime-gpu>=1.17.0
+pip install -e .            # add [dev] for pytest/ruff, [build] for Nuitka
 ```
 
 ### 4. Place the ONNX model
@@ -86,21 +77,31 @@ python main.py
 
 ---
 
-## Building on Windows
+## Building the binaries
 
-Releases ship prebuilt Windows `.exe` files, but you can also build one locally.
-With the virtual environment active and dependencies installed (steps above), add
-the build extras and run the Windows build script:
+Both release artifacts are Nuitka onefile builds driven by `build/nuitka_build.py`
+(CPU-only; the app icon is embedded / bundled). Install the build extras first:
 
-```bat
-pip install nuitka ordered-set zstandard
-python build\build_windows.py cpu          REM or: gpu-cuda12
+```bash
+pip install -e ".[build]"
 ```
 
-This compiles a single portable `ProfAnnotate-<variant>-windows-x64.exe` into the
-repo root via Nuitka (it downloads its own C toolchain on first run). The
-`gpu-cuda12` variant uses `onnxruntime-gpu` and falls back to CPU when no CUDA is
-present. The same script runs in CI — see `.github/workflows/release.yml`.
+**Linux** — for a portable binary (glibc 2.28 baseline) build inside the manylinux
+container (needs Docker); or build against your host's glibc with the second command:
+
+```bash
+bash build/build_in_container.sh      # -> ProfAnnotate-linux-x86_64
+bash build/build_linux.sh             # host build, from an activated env
+```
+
+**Windows**:
+
+```bat
+python build\build_windows.py         REM -> ProfAnnotate-windows-x64.exe
+```
+
+Nuitka downloads its own C toolchain (MinGW64) on first run on Windows. The same
+scripts run in CI — see `.github/workflows/release.yml`.
 
 ## Project Structure
 
