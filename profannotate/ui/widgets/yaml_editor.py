@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -25,6 +25,8 @@ from PySide6.QtGui import (
     QTextDocument,
 )
 from PySide6.QtWidgets import QFrame, QLabel, QPlainTextEdit, QVBoxLayout
+
+from profannotate.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +122,7 @@ class YamlEditor(QFrame):
             return False
         text = self._editor.toPlainText()
         try:
-            self._yaml_path.write_text(text, encoding="utf-8")
+            atomic_write_text(self._yaml_path, text)
         except OSError as exc:
             logger.error("yaml save failed for %s: %s", self._yaml_path, exc)
             return False
@@ -168,7 +170,7 @@ class YamlEditor(QFrame):
             return
         text = self._editor.toPlainText()
         try:
-            self._yaml_path.write_text(text, encoding="utf-8")
+            atomic_write_text(self._yaml_path, text)
             self._saved_text = text
             self._set_dirty(False)
         except OSError as exc:

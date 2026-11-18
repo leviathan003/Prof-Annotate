@@ -20,6 +20,7 @@ from profannotate.core.annotation.models import (
     Keypoint,
     SegmentationMask,
 )
+from profannotate.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
 _VERSION = 1
@@ -44,15 +45,9 @@ def save_session(root: str | Path, dirty: dict[str, ImageAnnotations]) -> bool:
         # mkdir inside the try: an unwritable home must return False, not
         # raise out of closeEvent during shutdown.
         SESSION_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        target = _path(root)
-        tmp = target.with_suffix(".tmp")
         # Compact JSON — the file is machine-only, no indent needed. Saves
         # both serialization time and disk space on large dirty maps.
-        tmp.write_text(
-            json.dumps(payload, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        tmp.replace(target)
+        atomic_write_text(_path(root), json.dumps(payload, separators=(",", ":")))
         return True
     except OSError as exc:
         logger.error("Autosave failed: %s", exc)

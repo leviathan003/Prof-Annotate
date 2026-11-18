@@ -17,6 +17,7 @@ from profannotate.config.constants import (
     YOLO_TRAIN_DIR,
     YOLO_VAL_DIR,
 )
+from profannotate.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ def save_yaml(root: str | Path, data: dict[str, Any]) -> bool:
             text = f"{text}\n\n{joined}" if text else joined
         text += "\n"
 
-        path.write_text(text, encoding="utf-8")
+        atomic_write_text(path, text)
         return True
     except Exception as exc:
         logger.error("Failed to save data.yaml: %s", exc)

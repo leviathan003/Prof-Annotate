@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from profannotate.config.constants import APP_CACHE_DIR, PREFS_FILE
+from profannotate.utils.fs import atomic_write_text
 
 
 def load_prefs() -> dict[str, Any]:
@@ -26,7 +27,7 @@ def load_prefs() -> dict[str, Any]:
 def save_prefs(data: dict[str, Any]) -> None:
     try:
         APP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        PREFS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        atomic_write_text(PREFS_FILE, json.dumps(data, indent=2))
     except OSError:
         pass
 

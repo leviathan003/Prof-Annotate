@@ -1,0 +1,11 @@
+# Test fixture for Prof Annotate (tests/ and manual runs). Built by
+# scripts/make_fixture_dataset.py: real 19-keypoint labels, generated stand-in images.
+train: "images/train"
+val: "images/val"
+names: {0: person}
+kpt_shape: [19, 3]
+flip_idx: [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15, 18, 17]
+kpt_names:
+  0: ["nose", "left_eye", "right_eye", "left_mouth", "right_mouth", "left_ear", "right_ear", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"]
+# Positional label order, also used by ProfAnnotate. Do not reorder independently.
+keypoint_names: ["nose", "left_eye", "right_eye", "left_mouth", "right_mouth", "left_ear", "right_ear", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"]

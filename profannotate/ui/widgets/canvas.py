@@ -259,13 +259,50 @@ class AnnotationCanvas(QFrame):
         entry,
         num_keypoints: int = NUM_KEYPOINTS,
         active_kpt_names: list[str] | None = None,
+        unsaved: ImageAnnotations | None = None,
     ) -> None:
-        from profannotate.core.annotation.parser import parse_label_file
-
+        """Show `entry`. `unsaved` (edits recovered from a crash session, or
+        kept after a failed save) is shown instead of the label on disk, and
+        the canvas starts dirty so the next save or autosave writes it."""
         self._num_keypoints = num_keypoints
         self._active_kpt_names = active_kpt_names
-        ann = parse_label_file(entry.image_path, entry.label_path, num_keypoints)
-        self._start_image_load(entry.image_path, ann)
+        if unsaved is not None:
+            ann = unsaved
+        else:
+            from profannotate.core.annotation.parser import parse_label_file
+
+            ann = parse_label_file(entry.image_path, entry.label_path, num_keypoints)
+        self._start_image_load(entry.image_path, ann, dirty=unsaved is not None)
+
+    @property
+    def image_path(self) -> str | None:
+        """Image the displayed annotations belong to (None before the first
+        image renders). Lags the requested entry while a load is in flight."""
+        return self._annotations.image_path if self._annotations is not None else None
+
+    def is_dirty(self) -> bool:
+        return self._dirty
+
+    def mark_saved(self) -> None:
+        """The displayed annotations were written to disk outside `_save`
+        (autosave on navigation): clear the dirty state and undo history."""
+        self._dirty = False
+        self._undo.clear()
+        self._update_border()
+
+    def find_violations(self) -> list[int]:
+        """Instances with keypoints or mask points outside their bbox. The same
+        check gates Ctrl+S and the autosave on navigation."""
+        return self._validate_annotations()
+
+    def show_violations(self, violations: list[int]) -> None:
+        self._mark_violations(violations)
+        count = len(violations)
+        noun = "One entity has" if count == 1 else f"{count} entities have"
+        self._show_persistent_warning(
+            f"{noun} annotation points outside their bounding box, Annotator. "
+            "Correct the violations before we can commit this to disk."
+        )
 
     def set_annotations(self, ann: ImageAnnotations) -> None:
         self._annotations = ann
@@ -364,9 +401,10 @@ class AnnotationCanvas(QFrame):
         self._pool.setMaxThreadCount(2)
         self._inflight: set[str] = set()
 
-    def _start_image_load(self, path: str, ann: ImageAnnotations) -> None:
+    def _start_image_load(self, path: str, ann: ImageAnnotations, dirty: bool = False) -> None:
         self._ensure_loader()
         self._pending_ann = ann
+        self._pending_dirty = dirty
         self._load_gen += 1
         gen = self._load_gen
         self._foreground_path = path
@@ -403,21 +441,26 @@ class AnnotationCanvas(QFrame):
             # the slot only stores into the cache and does not repaint).
             self._pool.start(_ImageLoadTask(0, path, self._load_signals, self._decode_max_side))
 
-    def _on_load_done(self, gen: int, path: str, rgb) -> None:
+    def _on_load_done(self, gen: int, path: str, rgb) -> None:  # noqa: ARG002
+        # Match on the path, not the generation: when the foreground image was
+        # already queued (as a prefetch, gen 0, or by an earlier visit, A→B→A),
+        # _start_image_load starts no new task, so the result that arrives
+        # carries an old generation. Dropping it left the canvas stuck on the
+        # previous image while the window believed the new one was shown.
         self._inflight.discard(path)
+        is_foreground = path == self._foreground_path
         if rgb is None:
-            # Foreground load failed — surface the failure border.
-            if gen == self._load_gen and path == self._foreground_path:
+            if is_foreground:
                 self._on_image_failed()
             return
         self._rgb_cache.put(path, rgb)
-        # Only render if this completion still matches the latest foreground request.
-        if gen == self._load_gen and path == self._foreground_path:
-            self._render_rgb(gen, path, rgb)
+        if is_foreground:
+            self._render_rgb(self._load_gen, path, rgb)
 
     def _render_rgb(self, gen: int, path: str, rgb) -> None:
         if gen != self._load_gen or path != self._foreground_path:
             return
+        self._foreground_path = None  # rendered; a late duplicate must not re-render
         h, w = rgb.shape[:2]
         pixmap = numpy_to_qpixmap(rgb)
         self._on_image_loaded(pixmap, w, h)
@@ -449,8 +492,9 @@ class AnnotationCanvas(QFrame):
         self._drag_type = None
         self._init_tools()
         self._rebuild_overlays()
+        self._dirty = getattr(self, "_pending_dirty", False)
+        self._pending_dirty = False
         self._update_border()
-        self._dirty = False
         self._undo.clear()
         self.instance_deselected.emit()
 
@@ -720,15 +764,9 @@ class AnnotationCanvas(QFrame):
         if self._annotations is None:
             return
 
-        violations = self._validate_annotations()
+        violations = self.find_violations()
         if violations:
-            self._mark_violations(violations)
-            count = len(violations)
-            noun = "One entity has" if count == 1 else f"{count} entities have"
-            self._show_persistent_warning(
-                f"{noun} annotation points outside their bounding box, Annotator. "
-                "Correct the violations before we can commit this to disk."
-            )
+            self.show_violations(violations)
             return
 
         self._clear_violations()

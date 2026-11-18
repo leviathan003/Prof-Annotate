@@ -53,7 +53,9 @@ def test_kpt_shape_written_in_flow_style(tmp_path: Path) -> None:
 
 
 def test_generate_detects_classes_from_labels(make_dataset) -> None:
-    root = make_dataset(train=2, labels={"train/img_000": "0 .5 .5 .1 .1\n", "train/img_001": "2 .5 .5 .1 .1\n"})
+    root = make_dataset(
+        train=2, labels={"train/img_000": "0 .5 .5 .1 .1\n", "train/img_001": "2 .5 .5 .1 .1\n"}
+    )
     data = generate_yaml(root, num_keypoints=0)
     assert data["nc"] == 3  # ids {0, 2} -> dense names 0..2
     assert data["names"] == ["class_0", "class_1", "class_2"]
@@ -69,3 +71,14 @@ def test_generate_explicit_names_and_kpts(make_dataset) -> None:
     assert data["kpt_shape"] == [17, 3]
     assert data["keypoint_names"][0] == "nose"
     assert load_yaml(root)["kpt_shape"] == [17, 3]
+
+
+def test_save_is_atomic_and_leaves_no_temp(tmp_path: Path, monkeypatch) -> None:
+    from profannotate.utils import fs
+
+    assert save_yaml(tmp_path, {"nc": 1, "names": ["a"]})
+    before = (tmp_path / "data.yaml").read_text(encoding="utf-8")
+    monkeypatch.setattr(fs.os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("ro")))
+    assert save_yaml(tmp_path, {"nc": 2, "names": ["a", "b"]}) is False
+    assert (tmp_path / "data.yaml").read_text(encoding="utf-8") == before
+    assert list(tmp_path.glob(".profannotate_*")) == []

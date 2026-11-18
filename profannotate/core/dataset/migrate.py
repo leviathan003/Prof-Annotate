@@ -15,12 +15,11 @@ box and is left untouched.
 from __future__ import annotations
 
 import logging
-import os
-import tempfile
 from pathlib import Path
 
 from profannotate.config.constants import YOLO_LABEL_EXT, YOLO_LABELS_SUBDIR
 from profannotate.core.annotation.models import BBox
+from profannotate.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -156,12 +155,7 @@ def normalize_seg_labels(root: str | Path) -> int:
         if not changed:
             continue
         try:
-            fd, tmp = tempfile.mkstemp(dir=lbl.parent, prefix=".profannotate_", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write("\n".join(out_lines))
-                if out_lines:
-                    fh.write("\n")
-            os.replace(tmp, lbl)
+            atomic_write_text(lbl, "".join(line + "\n" for line in out_lines))
         except OSError as exc:
             logger.error("Cannot rewrite %s: %s", lbl, exc)
 

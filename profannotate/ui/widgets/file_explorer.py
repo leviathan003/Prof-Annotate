@@ -195,6 +195,9 @@ class FileExplorer(QFrame):
         # parented to this widget and would otherwise pile up for its lifetime.
         old = self._model
         self._model = _FileModel(index, self)
+        if old is not None and old._index.root == index.root:
+            # Rebuilt mid-stream or on reload: keep the unsaved markers.
+            self._model._unsaved = set(old._unsaved)
         self._tree.setModel(self._model)
         if old is not None:
             old.deleteLater()

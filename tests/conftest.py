@@ -35,6 +35,9 @@ for _var, _sub in (
 import pytest  # noqa: E402
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+# Committed 19-keypoint dataset: real labels, generated stand-in images
+# (see dataset/README.md, built by scripts/make_fixture_dataset.py).
+SAMPLE_DATASET = Path(__file__).resolve().parent.parent / "dataset"
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:  # noqa: ARG001
@@ -126,6 +129,19 @@ def make_dataset(tmp_path: Path) -> DatasetFactory:
         return root
 
     return _make
+
+
+@pytest.fixture
+def sample_dataset(tmp_path: Path) -> Path:
+    """A private copy of the committed `dataset/` (8 train + 2 val, K=19).
+
+    Tests may modify it freely; the committed copy is never written.
+    """
+    if not (SAMPLE_DATASET / "data.yaml").is_file():
+        pytest.fail(f"committed test dataset missing: {SAMPLE_DATASET}")
+    dest = tmp_path / "sample"
+    shutil.copytree(SAMPLE_DATASET, dest)
+    return dest
 
 
 @pytest.fixture

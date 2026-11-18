@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import os
-import tempfile
 from pathlib import Path
 
 from profannotate.config.constants import (
@@ -20,6 +19,7 @@ from profannotate.config.constants import (
     YOLO_VAL_DIR,
 )
 from profannotate.core.annotation.models import Annotation, BBox, ImageAnnotations
+from profannotate.utils.fs import atomic_write_text
 from profannotate.utils.image import derive_label_path
 
 logger = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ def _touch_empty_label(path: Path) -> bool:
     new file was created.
     """
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
     except FileExistsError:
         return False
     except OSError as exc:
@@ -164,19 +164,7 @@ def write_label_file(annotations: ImageAnnotations, num_keypoints: int = NUM_KEY
     try:
         label_path.parent.mkdir(parents=True, exist_ok=True)
         lines = [_serialize(inst, num_keypoints) for inst in annotations.instances]
-        fd, tmp = tempfile.mkstemp(dir=label_path.parent, prefix=".profannotate_", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write("\n".join(lines))
-                if lines:
-                    fh.write("\n")
-            os.replace(tmp, label_path)
-        except Exception:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        atomic_write_text(label_path, "".join(line + "\n" for line in lines))
         return True
     except OSError as exc:
         logger.error("Failed to write %s: %s", label_path, exc)

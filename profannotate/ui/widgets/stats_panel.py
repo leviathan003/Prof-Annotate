@@ -30,7 +30,7 @@ from profannotate.core.dataset.loader import DatasetIndex
 class _ClassScanWorker(QObject):
     """Walks the labels tree once to build the class distribution."""
 
-    result_ready = Signal(dict)
+    result_ready = Signal(object)  # dict[int, int]; Signal(dict) drops non-str keys
 
     def __init__(self, root: Path) -> None:
         super().__init__()

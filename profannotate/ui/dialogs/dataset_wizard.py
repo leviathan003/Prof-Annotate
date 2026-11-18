@@ -424,7 +424,7 @@ class _Page(QFrame):
 
 
 class _LabelHandlingPage(_Page):
-    proceeded = Signal(dict)
+    proceeded = Signal(object)  # dict; Signal(dict) drops non-str keys
     cancelled = Signal()
 
     def __init__(self, source_infos: list[dict]) -> None:

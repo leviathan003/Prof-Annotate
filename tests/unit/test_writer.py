@@ -23,7 +23,9 @@ def _kpts(k: int) -> list[Keypoint]:
 
 def _write_and_read(tmp_path: Path, instances: list[Annotation], k: int) -> list[Annotation]:
     lbl = tmp_path / "labels" / "train" / "x.txt"
-    ia = ImageAnnotations(image_path=str(tmp_path / "x.jpg"), label_path=str(lbl), instances=instances)
+    ia = ImageAnnotations(
+        image_path=str(tmp_path / "x.jpg"), label_path=str(lbl), instances=instances
+    )
     assert write_label_file(ia, num_keypoints=k)
     return parse_label_file(ia.image_path, lbl, num_keypoints=k).instances
 
@@ -96,12 +98,17 @@ def test_kpts_without_bbox_get_synthesized_bbox(tmp_path: Path) -> None:
 
 def test_none_keypoint_slots_serialize_as_zeros(tmp_path: Path) -> None:
     kp = [Keypoint(0.2, 0.2, 2), None, Keypoint(0.4, 0.6, 1)]
-    (out,) = _write_and_read(tmp_path, [Annotation(0, bbox=BBox(0.3, 0.4, 0.2, 0.4), keypoints=kp)], 3)
+    (out,) = _write_and_read(
+        tmp_path, [Annotation(0, bbox=BBox(0.3, 0.4, 0.2, 0.4), keypoints=kp)], 3
+    )
     assert (out.keypoints[1].x, out.keypoints[1].y, out.keypoints[1].visibility) == (0, 0, 0)
 
 
 def test_output_is_deterministic_and_canonical(tmp_path: Path) -> None:
-    src = [Annotation(0, bbox=BBox(0.5, 0.25, 0.1, 0.2)), Annotation(1, bbox=BBox(0.1, 0.1, 0.1, 0.1))]
+    src = [
+        Annotation(0, bbox=BBox(0.5, 0.25, 0.1, 0.2)),
+        Annotation(1, bbox=BBox(0.1, 0.1, 0.1, 0.1)),
+    ]
     lbl = tmp_path / "x.txt"
     ia = ImageAnnotations(str(tmp_path / "x.jpg"), str(lbl), src)
     write_label_file(ia, 0)
@@ -150,3 +157,30 @@ def test_label_path_for_image_out_of_root_falls_back() -> None:
     assert label_path_for_image(Path("/a/b"), Path("/c/images/train/z.jpg")) == Path(
         "/c/labels/train/z.txt"
     )
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="POSIX permission bits")
+def test_label_file_is_not_private(tmp_path: Path) -> None:
+    """Regression: labels were saved 0600 (mkstemp's mode), unreadable by other
+    users of a shared dataset. New labels must get the umask default (0644)."""
+    import stat
+
+    from profannotate.utils.fs import default_file_mode
+
+    _write_and_read(tmp_path, [Annotation(0, bbox=BBox(0.5, 0.5, 0.1, 0.1))], 0)
+    lbl = tmp_path / "labels" / "train" / "x.txt"
+    assert stat.S_IMODE(lbl.stat().st_mode) == default_file_mode()
+
+
+def test_failed_write_returns_false_and_keeps_old_label(tmp_path: Path, monkeypatch) -> None:
+    from profannotate.utils import fs
+
+    lbl = tmp_path / "x.txt"
+    lbl.write_text("0 0.5 0.5 0.1 0.1\n", encoding="utf-8")
+    monkeypatch.setattr(fs.os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("ro")))
+    ia = ImageAnnotations(
+        str(tmp_path / "x.jpg"), str(lbl), [Annotation(1, bbox=BBox(0.2, 0.2, 0.1, 0.1))]
+    )
+    assert write_label_file(ia, 0) is False
+    assert lbl.read_text(encoding="utf-8") == "0 0.5 0.5 0.1 0.1\n"
+    assert list(tmp_path.glob(".profannotate_*")) == []

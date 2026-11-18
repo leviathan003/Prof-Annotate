@@ -64,6 +64,7 @@ from profannotate.ui.widgets.prof_widget import ProfWidget
 from profannotate.ui.widgets.stats_panel import StatsPanel
 from profannotate.ui.widgets.status_bar import StatusBar
 from profannotate.ui.widgets.yaml_editor import YamlEditor
+from profannotate.utils.fs import atomic_write_text
 from profannotate.utils.logger import setup_logging
 from profannotate.utils.ui_scaling import (
     horizontal_splitter_sizes,
@@ -577,11 +578,11 @@ class MainWindow(QMainWindow):
         index = DatasetIndex(root=img_path.parent)
         index.entries.append(entry)
 
+        self._leave_dataset(img_path.parent)
         self._dataset_root = img_path.parent
         self._dataset_index = index
         self._is_git_repo = False
         self._git_root = None
-        self._dirty_map = {}
 
         self._file_explorer.load_index(index)
         self._stats_panel.set_index(index)
@@ -908,6 +909,7 @@ class MainWindow(QMainWindow):
         old = getattr(self, "_load_worker", None)
         if old is not None:
             old._stop = True
+        self._leave_dataset(root)
         self._dataset_root = root
         self._dataset_index = None
         self._current_entry = None
@@ -1002,15 +1004,13 @@ class MainWindow(QMainWindow):
         self._is_git_repo = is_git_repo(self._dataset_root)
         self._git_root = find_repo_root(self._dataset_root) if self._is_git_repo else None
 
-        recovered = load_session(self._dataset_root)
-        if recovered:
-            self._dirty_map = recovered
-
         self._file_explorer.load_index(index)
         self._stats_panel.set_index(index)
 
         if self._current_entry is None and index.entries:
             self._load_entry_by_index(0)
+
+        self._offer_session_recovery()
 
         if getattr(self, "_dataset_read_only", False):
             self._dataset_read_only = False
@@ -1253,7 +1253,8 @@ class MainWindow(QMainWindow):
             and self._current_entry is entries[idx]
         ):
             return
-        self._autosave_current()
+        if not self._autosave_current():
+            return  # violations shown; stay on the image so they can be fixed
         self._current_idx = idx
         self._current_entry = entries[idx]
         self._canvas.set_nav_label(idx + 1, len(entries))
@@ -1263,7 +1264,12 @@ class MainWindow(QMainWindow):
             if self._dataset_index.active_keypoint_names
             else None
         )
-        self._canvas.load_entry(self._current_entry, num_keypoints=nk, active_kpt_names=names)
+        self._canvas.load_entry(
+            self._current_entry,
+            num_keypoints=nk,
+            active_kpt_names=names,
+            unsaved=self._dirty_map.get(self._current_entry.image_path),
+        )
         self._schedule_prefetch_window()
 
     def _entry_pos_in_split(self, entry: ImageEntry) -> tuple[list[ImageEntry], int] | None:
@@ -1344,8 +1350,7 @@ class MainWindow(QMainWindow):
     def _on_annotations_changed(self, ann: ImageAnnotations) -> None:
         self._dirty_map[ann.image_path] = ann
         self._json_editor.set_annotations(ann)
-        if self._current_entry:
-            self._file_explorer.mark_unsaved(self._current_entry.image_path)
+        self._file_explorer.mark_unsaved(ann.image_path)
         if self._dataset_root:
             # Debounce: the previous code called save_session on every
             # annotation tick (e.g. every mouse-move while dragging a kpt),
@@ -1356,8 +1361,7 @@ class MainWindow(QMainWindow):
     def _on_save(self, ann: ImageAnnotations) -> None:
         has_label = len(ann.instances) > 0
         self._dirty_map.pop(ann.image_path, None)
-        if self._current_entry:
-            self._file_explorer.mark_saved(self._current_entry.image_path, has_label=has_label)
+        self._file_explorer.mark_saved(ann.image_path, has_label=has_label)
         if not self._dirty_map and self._dataset_root:
             clear_session(self._dataset_root)
         self._stats_panel.set_index(self._dataset_index)
@@ -1366,29 +1370,130 @@ class MainWindow(QMainWindow):
 
     # ── AutoSave Helper ───────────────────────────────────────────────────────
 
-    def _autosave_current(self) -> None:
+    def _autosave_current(self, *, block_on_invalid: bool = True) -> bool:
+        """Write the canvas's unsaved edits before it shows something else.
+
+        Everything is keyed on the canvas's own annotations, not on
+        `_current_entry`: while a load is in flight the two differ, and the
+        old code marked the wrong image as saved.
+
+        Edits that fail the Ctrl+S bbox check are never written. They stay in
+        the dirty map (and so in the crash session). With `block_on_invalid`
+        the violations are shown and False is returned, so navigation stops on
+        the image until they are fixed. A failed write (read-only dataset)
+        also keeps the edits in the dirty map, but does not block.
+        """
         if self._current_entry is None:
-            return
-        if self._canvas._annotations is None:
-            return
-        if not self._canvas._dirty:
-            return
+            return True
+        ann = self._canvas._annotations
+        if ann is None or not self._canvas.is_dirty():
+            return True
+        name = Path(ann.image_path).name
+
+        violations = self._canvas.find_violations()
+        if violations:
+            self._dirty_map[ann.image_path] = ann
+            self._file_explorer.mark_unsaved(ann.image_path)
+            if block_on_invalid:
+                self._canvas.show_violations(violations)
+                return False
+            return True
+
         from profannotate.core.annotation.writer import write_label_file
 
-        ann = self._canvas._annotations
-        write_label_file(ann, self._canvas._num_keypoints)
-        self._canvas._dirty = False
-        self._canvas._undo.clear()
-        self._canvas._update_border()
-        has_label = len(ann.instances) > 0
-        self._file_explorer.mark_saved(self._current_entry.image_path, has_label=has_label)
+        if not write_label_file(ann, self._canvas._num_keypoints):
+            self._dirty_map[ann.image_path] = ann
+            self._file_explorer.mark_unsaved(ann.image_path)
+            self._status_bar.showMessage(f"✗  Could not save {name}; kept as unsaved", 4000)
+            return True
+
+        self._canvas.mark_saved()
+        self._file_explorer.mark_saved(ann.image_path, has_label=len(ann.instances) > 0)
         self._dirty_map.pop(ann.image_path, None)
         if not self._dirty_map and self._dataset_root:
             clear_session(self._dataset_root)
         self._stats_panel.set_index(self._dataset_index)
-        self._status_bar.showMessage(
-            f"✓  Auto-saved {Path(self._current_entry.image_path).name}", 2000
+        self._status_bar.showMessage(f"✓  Auto-saved {name}", 2000)
+        return True
+
+    # ── Dataset switch + crash recovery ───────────────────────────────────────
+
+    def _leave_dataset(self, new_root: Path) -> None:
+        """Before opening `new_root`, flush the open dataset's unsaved work.
+
+        Reopening the same root (e.g. after a bulk keypoint edit) keeps the
+        in-memory edits as they are. Switching to another dataset writes the
+        canvas's edits if they are valid and parks anything left over in the
+        old dataset's crash session, so it can be recovered on its next open
+        instead of leaking into the new dataset's session.
+        """
+        old_root = self._dataset_root
+        if old_root is None or Path(new_root) == Path(old_root):
+            return
+        timer = getattr(self, "_autosave_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+        self._autosave_current(block_on_invalid=False)
+        if self._dirty_map:
+            save_session(old_root, self._dirty_map)
+        self._dirty_map = {}
+
+    def _offer_session_recovery(self) -> None:
+        """Ask whether to restore edits from a crash session for this dataset.
+
+        Accept: the edits go back into the dirty map, are flagged unsaved in
+        the explorer and replace the on-disk label whenever their image is
+        shown (the current image is reloaded). Reject: the session is dropped.
+        Edits already held in memory are newer than the session copy and are
+        never replaced.
+        """
+        root = self._dataset_root
+        if root is None:
+            return
+        recovered = load_session(root)
+        if not recovered:
+            return
+        pending = {
+            path: ann
+            for path, ann in recovered.items()
+            if path not in self._dirty_map and Path(path).exists()
+        }
+        if not pending:
+            return
+
+        from profannotate.ui.dialogs.confirm_dialog import ConfirmDialog
+
+        n = len(pending)
+        noun = "image" if n == 1 else "images"
+        dlg = ConfirmDialog(
+            "Recover Unsaved Work?",
+            f"Annotator, your last session ended before {n} {noun} were saved.\n\n"
+            "Shall I restore those edits? They will be marked unsaved until you "
+            "save them or move on. Discarding keeps the labels on disk as they are.",
+            confirm_text=f"> Recover {n} {noun}",
+            cancel_text="Discard them",
+            parent=self,
         )
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            if self._dirty_map:
+                save_session(root, self._dirty_map)
+            else:
+                clear_session(root)
+            return
+
+        self._dirty_map.update(pending)
+        for path in pending:
+            self._file_explorer.mark_unsaved(path)
+        save_session(root, self._dirty_map)
+        cur = self._current_entry
+        if cur is not None and cur.image_path in pending and not self._canvas.is_dirty():
+            self._canvas.load_entry(
+                cur,
+                num_keypoints=self._dataset_index.num_keypoints,
+                active_kpt_names=self._dataset_index.active_keypoint_names or None,
+                unsaved=pending[cur.image_path],
+            )
+        self._status_bar.showMessage(f"Recovered {n} unsaved {noun}.", 4000)
 
     # ── Global undo ───────────────────────────────────────────────────────────
 
@@ -1397,17 +1502,26 @@ class MainWindow(QMainWindow):
             originals = self._dataset_undo_stack.pop()
             try:
                 for path, content in originals.items():
-                    Path(path).write_text(content, encoding="utf-8")
+                    atomic_write_text(path, content)
             except OSError as exc:
                 ErrorDialog(
                     f"I could not restore the previous label files, Annotator:\n\n{exc}",
                     self,
                 ).exec()
                 return
+            # Unsaved edits made after the operation have the operation's
+            # layout (e.g. 14 keypoints); writing them over the restored
+            # files would undo the undo.
+            restored = {str(p) for p in originals}
+            for img, ann in list(self._dirty_map.items()):
+                if ann.label_path in restored:
+                    del self._dirty_map[img]
             if self._dataset_root:
-                self._yaml_editor.load(self._dataset_root / "data.yaml")
-            if self._current_entry:
-                self._canvas.load_entry(self._current_entry)
+                # The operation may have changed kpt_shape: re-read data.yaml
+                # and the labels, exactly as after the operation itself. Only
+                # reloading the canvas left the index on the old keypoint
+                # count, so 19-kpt lines were parsed as 13 kpts + a mask.
+                self._start_index_load(self._dataset_root, flat=False, gen_yaml=False)
             self._status_bar.showMessage("Dataset operation undone.")
         else:
             self._canvas._undo_action()
@@ -1584,8 +1698,7 @@ class MainWindow(QMainWindow):
         }
         try:
             # Best-effort: a read-only home must not crash the close path.
-            LAYOUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-            LAYOUT_FILE.write_text(json.dumps(data))
+            atomic_write_text(LAYOUT_FILE, json.dumps(data), mkdir=True)
         except OSError:
             pass
 
@@ -1596,7 +1709,9 @@ class MainWindow(QMainWindow):
         if timer is not None and timer.isActive():
             timer.stop()
         self._stop_worker_threads()
-        self._autosave_current()
+        # Invalid edits can't be written, but must not block quitting: they
+        # stay in the dirty map and are saved to the crash session below.
+        self._autosave_current(block_on_invalid=False)
         # Flush any pending data.yaml edits the user hasn't Ctrl+S'd.
         self._yaml_editor.flush_if_dirty()
         if self._dataset_root and self._dirty_map:

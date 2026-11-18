@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from profannotate.utils.fs import atomic_write_text
+
 
 def _looks_like_kpt_block(parts: list[str], n_kpts: int) -> bool:
     """True if every visibility slot of a candidate kpt block holds a 0/1/2
@@ -35,7 +37,7 @@ def _looks_like_kpt_block(parts: list[str], n_kpts: int) -> bool:
 
 class _BulkKptWorker(QObject):
     log = Signal(str)
-    finished = Signal(dict)
+    finished = Signal(object)  # dict[Path, str]; Signal(dict) drops non-str keys
     failed = Signal(str)
 
     def __init__(
@@ -116,11 +118,11 @@ class _BulkKptWorker(QObject):
                 out.append(" ".join(new))
             else:
                 out.append(line)
-        path.write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
+        atomic_write_text(path, "".join(line + "\n" for line in out))
 
 
 class KptBulkEditDialog(QDialog):
-    dataset_updated = Signal(dict)
+    dataset_updated = Signal(object)  # dict[Path, str]
 
     def __init__(self, dataset_root: Path, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
