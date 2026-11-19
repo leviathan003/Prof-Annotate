@@ -265,6 +265,25 @@ def _build_wholebody_connections() -> list[tuple[int, int]]:
     return c
 
 
+# Horizontal-mirror pairs of the 68-point (iBUG/300-W) face layout, as used by
+# COCO-WholeBody / mmpose. Points on the facial midline (8, 27-30, 33, 51, 57,
+# 62, 66) mirror onto themselves and are not listed.
+_FACE_68_MIRROR: list[tuple[int, int]] = [
+    # jaw contour
+    (0, 16), (1, 15), (2, 14), (3, 13), (4, 12), (5, 11), (6, 10), (7, 9),
+    # eyebrows
+    (17, 26), (18, 25), (19, 24), (20, 23), (21, 22),
+    # lower nose
+    (31, 35), (32, 34),
+    # eyes
+    (36, 45), (37, 44), (38, 43), (39, 42), (40, 47), (41, 46),
+    # outer lip
+    (48, 54), (49, 53), (50, 52), (55, 59), (56, 58),
+    # inner lip
+    (60, 64), (61, 63), (65, 67),
+]  # fmt: skip
+
+
 def _build_wholebody_symmetry(names: dict[int, str]) -> list[tuple[int, int]]:
     name_to_idx = {v: k for k, v in names.items()}
     out: list[tuple[int, int]] = []
@@ -273,6 +292,7 @@ def _build_wholebody_symmetry(names: dict[int, str]) -> list[tuple[int, int]]:
             mirror = "right_" + nm[len("left_") :]
             if mirror in name_to_idx:
                 out.append((idx, name_to_idx[mirror]))
+    out += [(_FACE_OFFSET + a, _FACE_OFFSET + b) for a, b in _FACE_68_MIRROR]
     return out
 
 
@@ -345,6 +365,52 @@ def connections_for(active_names: list[str]) -> list[tuple[int, int]]:
         if na in name_to_new and nb in name_to_new:
             out.append((name_to_new[na], name_to_new[nb]))
     return out
+
+
+def _mirror_names() -> dict[str, str]:
+    """name → horizontally mirrored name, over every registered schema."""
+    out: dict[str, str] = {}
+    for schema in SCHEMAS.values():
+        for a, b in schema.symmetry_pairs:
+            na, nb = schema.keypoint_names[a], schema.keypoint_names[b]
+            out[na] = nb
+            out[nb] = na
+    return out
+
+
+def mirror_name(name: str) -> str:
+    """The keypoint a horizontal flip turns `name` into (itself if unpaired).
+
+    Registered schema pairs (incl. the 68-point face mirror) win; any other
+    `left_*`/`right_*` name is mirrored by its prefix so custom names work too.
+    """
+    m = _MIRROR_NAMES.get(name)
+    if m is not None:
+        return m
+    for a, b in (("left_", "right_"), ("right_", "left_")):
+        if name.startswith(a):
+            return b + name[len(a) :]
+    return name
+
+
+def flip_idx_for(names: list[str]) -> list[int]:
+    """Ultralytics `flip_idx` for a dataset whose keypoints are `names` (in order).
+
+    `flip_idx[i]` is the position of the keypoint that position i becomes after
+    a horizontal flip. A keypoint whose mirror is not in `names` (a one-sided
+    subset) or that lies on the midline maps to itself, so for unique names the
+    result is always a permutation of 0..len(names)-1 and an involution.
+    """
+    pos = {n: i for i, n in enumerate(names)}
+    out: list[int] = []
+    for i, n in enumerate(names):
+        j = pos.get(mirror_name(n), i)
+        # Only accept a mirror that maps back, so the result stays an involution.
+        out.append(j if names[j] != n and mirror_name(names[j]) == n else i)
+    return out
+
+
+_MIRROR_NAMES: dict[str, str] = _mirror_names()
 
 
 # ── Active-schema aliases (back-compat; reflect the default schema) ─────────────

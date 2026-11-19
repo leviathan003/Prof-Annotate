@@ -48,9 +48,10 @@ def load_yaml(root: str | Path) -> dict[str, Any]:
 def save_yaml(root: str | Path, data: dict[str, Any]) -> bool:
     path = Path(root) / DATA_YAML_FILENAME
     try:
-        body_dict = {k: v for k, v in data.items() if k not in ("kpt_shape", "keypoint_names")}
+        body_dict = {k: v for k, v in data.items() if k not in _KPT_KEYS}
         kpt_shape = data.get("kpt_shape")
         kpt_names = data.get("keypoint_names")
+        flip_idx = compute_flip_idx(data)
 
         # An empty mapping serializes to "{}", which becomes invalid YAML once
         # the block-style extras (kpt_shape/keypoint_names) are appended below.
@@ -71,6 +72,8 @@ def save_yaml(root: str | Path, data: dict[str, Any]) -> bool:
                     "kpt_shape: "
                     + yaml.dump(kpt_shape, default_flow_style=True, allow_unicode=True).strip()
                 )
+        if flip_idx:
+            extras.append("flip_idx: [" + ", ".join(str(i) for i in flip_idx) + "]")
         if isinstance(kpt_names, list) and kpt_names:
             extras.append("")
             extras.append("# Keypoint ordering — index → name (positional; do not reorder)")
@@ -88,6 +91,59 @@ def save_yaml(root: str | Path, data: dict[str, Any]) -> bool:
     except Exception as exc:
         logger.error("Failed to save data.yaml: %s", exc)
         return False
+
+
+_KPT_KEYS = ("kpt_shape", "flip_idx", "keypoint_names")
+
+
+def _kpt_count(data: dict[str, Any]) -> int | None:
+    shape = data.get("kpt_shape")
+    try:
+        n = int(shape[0])  # type: ignore[index]
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+    return n if n >= 0 else None
+
+
+def _is_valid_flip_idx(flip: Any, n: int) -> bool:
+    return (
+        isinstance(flip, list)
+        and len(flip) == n
+        and all(isinstance(i, int) and not isinstance(i, bool) for i in flip)
+        and sorted(flip) == list(range(n))
+        and all(flip[flip[i]] == i for i in range(n))
+    )
+
+
+def compute_flip_idx(data: dict[str, Any]) -> list[int] | None:
+    """The `flip_idx` to write for a data.yaml mapping, or None to omit it.
+
+    Ultralytics uses `flip_idx` to swap left/right keypoints under horizontal
+    flip augmentation; without it, `fliplr` is disabled, and a length that
+    disagrees with `kpt_shape` aborts training. It is therefore *derived* on
+    every save rather than trusted from the incoming mapping, which may be stale
+    after the keypoint set changed. Source, in order:
+
+    1. `keypoint_names` (the positional ground truth) when it matches `kpt_shape`;
+    2. an existing valid `flip_idx` (a dataset whose names are unknown);
+    3. the registered schema with that keypoint count;
+    4. identity (no known symmetry, still lets flip augmentation run).
+    """
+    from profannotate.config.skeleton import flip_idx_for, schema_for_kpt_count
+
+    n = _kpt_count(data)
+    if not n:
+        return None
+    names = data.get("keypoint_names")
+    if isinstance(names, list) and len(names) == n:
+        return flip_idx_for([str(x) for x in names])
+    existing = data.get("flip_idx")
+    if _is_valid_flip_idx(existing, n):
+        return list(existing)
+    schema = schema_for_kpt_count(n)
+    if schema is not None:
+        return flip_idx_for(schema.names_in_order())
+    return list(range(n))
 
 
 def generate_yaml(
