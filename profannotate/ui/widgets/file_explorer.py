@@ -39,16 +39,14 @@ class _FileModel(QAbstractItemModel):
     def __init__(self, index: DatasetIndex, parent=None) -> None:
         super().__init__(parent)
         self._index = index
+        # Snapshots: the index's split lists are live and keep growing while a
+        # streaming load runs, and rows must not appear without the model
+        # announcing them. load_index() builds a new model per chunk.
         self._groups: list[tuple[str, list[ImageEntry]]] = [
-            ("train", index.train_entries),
-            ("val", index.val_entries),
+            ("train", list(index.train_entries)),
+            ("val", list(index.val_entries)),
         ]
         self._unsaved: set[str] = set()
-        # path -> ImageEntry, built lazily on first save. Building it eagerly
-        # cost a full O(N) str(Path) pass per model rebuild — and the model is
-        # rebuilt every ~1000 entries during chunked indexing, which stacked
-        # into a multi-second GUI stall on 100k-image datasets.
-        self._entry_by_path: dict[str, ImageEntry] | None = None
 
     def mark_unsaved(self, image_path: str) -> None:
         self._unsaved.add(image_path)
@@ -56,12 +54,11 @@ class _FileModel(QAbstractItemModel):
 
     def mark_saved(self, image_path: str, has_label: bool = True) -> None:
         self._unsaved.discard(image_path)
-        # O(1) lookup — keeps the row's colour accurate after save.
-        if self._entry_by_path is None:
-            self._entry_by_path = {e.image_path: e for e in self._index.entries}
-        entry = self._entry_by_path.get(image_path)
-        if entry is not None:
-            entry.has_label = has_label
+        # Through the index (O(1) path lookup) so its annotated count follows
+        # the row's colour.
+        gidx = self._index.path_to_gidx.get(image_path)
+        if gidx is not None:
+            self._index.update_entry(gidx, has_label=has_label)
         self._emit_data_changed()
 
     def _emit_data_changed(self) -> None:

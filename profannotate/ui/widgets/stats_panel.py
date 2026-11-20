@@ -3,7 +3,7 @@ profannotate/ui/widgets/stats_panel.py
 Event-driven dataset statistics panel.
 
 The cheap counters (total/train/val/annotated/corrupted) come straight from the
-frozen DatasetIndex caches and render immediately on every `set_index` call
+DatasetIndex's running counters and render immediately on every `set_index` call
 (which main_window fires on dataset load and on every save). Only the class
 distribution needs a label-file walk — that runs on a background thread behind
 a debounce, never on a wall-clock poll.
@@ -134,7 +134,7 @@ class StatsPanel(QFrame):
             pass  # already deleted via deleteLater
 
     def _render(self, idx: DatasetIndex) -> None:
-        """Rebuild the rows from the frozen index caches (all O(1)) plus the
+        """Rebuild the rows from the index's counters (all O(1)) plus the
         last known class distribution."""
         total = idx.total
         train = len(idx.train_entries)

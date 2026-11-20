@@ -576,7 +576,7 @@ class MainWindow(QMainWindow):
             has_label=lbl_path.exists() and lbl_path.stat().st_size > 0,
         )
         index = DatasetIndex(root=img_path.parent)
-        index.entries.append(entry)
+        index.add(entry)
 
         self._leave_dataset(img_path.parent)
         self._dataset_root = img_path.parent
@@ -1234,11 +1234,11 @@ class MainWindow(QMainWindow):
     # ── Entry navigation ──────────────────────────────────────────────────────
 
     def _on_entry_selected(self, entry: ImageEntry) -> None:
-        try:
-            idx = self._dataset_index.entries.index(entry)
-            self._load_entry_by_index(idx)
-        except (ValueError, AttributeError):
-            pass
+        if self._dataset_index is None:
+            return
+        gidx = self._dataset_index.gidx_of(entry)
+        if gidx is not None:
+            self._load_entry_by_index(gidx)
 
     def _load_entry_by_index(self, idx: int) -> None:
         if self._dataset_index is None:
@@ -1276,32 +1276,14 @@ class MainWindow(QMainWindow):
         """Return (split_entries_list, position_within_split) for `entry`."""
         if self._dataset_index is None:
             return None
-        split_list = (
-            self._dataset_index.train_entries
-            if entry.split == YOLO_TRAIN_DIR
-            else self._dataset_index.val_entries
-        )
-        if not split_list:
-            return None
-        try:
-            return split_list, split_list.index(entry)
-        except ValueError:
-            return None
+        return self._dataset_index.split_position(entry)
 
     def _step_within_split(self, delta: int) -> None:
         if self._dataset_index is None or self._current_entry is None:
             return
-        info = self._entry_pos_in_split(self._current_entry)
-        if info is None:
-            return
-        split_list, pos = info
-        n = len(split_list)
-        next_entry = split_list[(pos + delta) % n]
-        try:
-            global_idx = self._dataset_index.entries.index(next_entry)
-        except ValueError:
-            return
-        self._load_entry_by_index(global_idx)
+        next_entry = self._dataset_index.step(self._current_entry, delta)
+        if next_entry is not None:
+            self._load_entry_by_index(next_entry.gidx)
 
     def _navigate_next(self) -> None:
         self._step_within_split(1)

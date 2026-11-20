@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import operator
 import os
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -88,7 +89,7 @@ def _scan_images(img_dir: Path) -> list[os.DirEntry]:
     return out
 
 
-@dataclass(slots=True)
+@dataclass(eq=False, slots=True)
 class ImageEntry:
     """Lightweight index entry — full annotation loaded on demand.
 
@@ -96,6 +97,11 @@ class ImageEntry:
     dominated indexing allocations, and nearly every consumer either passes
     them straight to PIL/os/parser (which take str) or stringified them
     anyway. Wrap in Path() at the rare call sites that need Path APIs.
+
+    Entries compare (and hash) by identity. The old field-by-field `__eq__`
+    turned every `list.index(entry)` into an O(N) walk building two tuples
+    per element. `gidx` and `split_pos` are set by `DatasetIndex` when the
+    entry is added, so finding an entry's neighbours is O(1).
     """
 
     image_path: str
@@ -103,10 +109,28 @@ class ImageEntry:
     split: str  # "train" or "val"
     is_corrupted: bool = False
     has_label: bool = False
+    gidx: int = -1  # position in DatasetIndex.entries; -1 until added
+    split_pos: int = -1  # position in DatasetIndex.split_entries(split)
 
 
-@dataclass(slots=True)
+def _new_splits() -> dict[str, list[ImageEntry]]:
+    return {YOLO_TRAIN_DIR: [], YOLO_VAL_DIR: []}
+
+
+@dataclass(eq=False, slots=True)
 class DatasetIndex:
+    """Every image of an open dataset, in display order (train, then val).
+
+    Add entries only through `add` / `extend`, or call `reindex` after editing
+    `entries` directly. They keep each entry's `gidx` / `split_pos`, the path
+    map, the per-split lists and the counters in step, which is what makes
+    navigation and lookups O(1).
+
+    The per-split lists are live: they grow as a streaming load extends the
+    index. An entry's positions are set before it is appended, so a reader on
+    another thread never sees an entry without them.
+    """
+
     root: Path
     entries: list[ImageEntry] = field(default_factory=list)
     yaml_path: Path | None = None
@@ -118,16 +142,99 @@ class DatasetIndex:
     # Explicitly resolved keypoint count (0 = genuinely keypoint-free dataset).
     # None means "unresolved" → num_keypoints falls back to the active schema,
     # preserving legacy behavior for datasets that declare no kpt config.
-    _keypoint_count: int | None = field(default=None, repr=False, compare=False)
+    _keypoint_count: int | None = field(default=None, repr=False)
 
-    # Cached split sub-lists. Populated by `freeze()`; consumed by nav code
-    # that previously filtered the full entries list every step. None until
-    # frozen so callers that mutate `entries` post-construction don't see
-    # stale views.
-    _train_entries: list[ImageEntry] | None = field(default=None, repr=False, compare=False)
-    _val_entries: list[ImageEntry] | None = field(default=None, repr=False, compare=False)
-    _annotated_count: int | None = field(default=None, repr=False, compare=False)
-    _corrupted_count: int | None = field(default=None, repr=False, compare=False)
+    # image_path → position in `entries`.
+    path_to_gidx: dict[str, int] = field(default_factory=dict, repr=False)
+    _splits: dict[str, list[ImageEntry]] = field(default_factory=_new_splits, repr=False)
+    _annotated_count: int = field(default=0, repr=False)
+    _corrupted_count: int = field(default=0, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.entries:
+            self.reindex()
+
+    # ── Building ──────────────────────────────────────────────────────────────
+
+    def extend(self, new: Iterable[ImageEntry]) -> None:
+        """Append entries, assigning their positions and updating the maps."""
+        entries = self.entries
+        path_map = self.path_to_gidx
+        splits = self._splits
+        annotated = corrupted = 0
+        for e in new:
+            split_list = splits.get(e.split)
+            if split_list is None:
+                split_list = splits[e.split] = []
+            gidx = len(entries)
+            e.gidx = gidx
+            e.split_pos = len(split_list)
+            entries.append(e)
+            split_list.append(e)
+            path_map[e.image_path] = gidx
+            if e.has_label:
+                annotated += 1
+            if e.is_corrupted:
+                corrupted += 1
+        self._annotated_count += annotated
+        self._corrupted_count += corrupted
+
+    def add(self, entry: ImageEntry) -> None:
+        self.extend((entry,))
+
+    def reindex(self) -> None:
+        """Rebuild positions, maps and counters from `entries` as it stands."""
+        entries = self.entries
+        self.entries = []
+        self.path_to_gidx = {}
+        self._splits = _new_splits()
+        self._annotated_count = self._corrupted_count = 0
+        self.extend(entries)
+
+    # ── Lookups (all O(1)) ────────────────────────────────────────────────────
+
+    def split_entries(self, split: str) -> list[ImageEntry]:
+        return self._splits.get(split, [])
+
+    @property
+    def train_entries(self) -> list[ImageEntry]:
+        return self.split_entries(YOLO_TRAIN_DIR)
+
+    @property
+    def val_entries(self) -> list[ImageEntry]:
+        return self.split_entries(YOLO_VAL_DIR)
+
+    def entry_for_path(self, image_path: str) -> ImageEntry | None:
+        gidx = self.path_to_gidx.get(image_path)
+        return None if gidx is None else self.entries[gidx]
+
+    def gidx_of(self, entry: ImageEntry) -> int | None:
+        """Position of `entry` in `entries`. An entry object from an older
+        index of the same dataset resolves by its path; None if the image is
+        not in this index."""
+        gidx = entry.gidx
+        if 0 <= gidx < len(self.entries) and self.entries[gidx] is entry:
+            return gidx
+        return self.path_to_gidx.get(entry.image_path)
+
+    def split_position(self, entry: ImageEntry) -> tuple[list[ImageEntry], int] | None:
+        """(the entry's split list, its position in it), or None."""
+        gidx = self.gidx_of(entry)
+        if gidx is None:
+            return None
+        own = self.entries[gidx]
+        return self._splits[own.split], own.split_pos
+
+    def step(self, entry: ImageEntry, delta: int) -> ImageEntry | None:
+        """The entry `delta` places from `entry` within its split, wrapping
+        around at the split's ends. None if `entry` is not in this index."""
+        found = self.split_position(entry)
+        if found is None:
+            return None
+        split_list, pos = found
+        return split_list[(pos + delta) % len(split_list)]
+
+    # ── Counters ──────────────────────────────────────────────────────────────
 
     @property
     def num_keypoints(self) -> int:
@@ -139,60 +246,34 @@ class DatasetIndex:
         return get_active_schema().count
 
     @property
-    def train_entries(self) -> list[ImageEntry]:
-        if self._train_entries is None:
-            self._train_entries = [e for e in self.entries if e.split == YOLO_TRAIN_DIR]
-        return self._train_entries
-
-    @property
-    def val_entries(self) -> list[ImageEntry]:
-        if self._val_entries is None:
-            self._val_entries = [e for e in self.entries if e.split == YOLO_VAL_DIR]
-        return self._val_entries
-
-    @property
     def total(self) -> int:
         return len(self.entries)
 
     @property
     def annotated_count(self) -> int:
-        if self._annotated_count is None:
-            self._annotated_count = sum(1 for e in self.entries if e.has_label)
         return self._annotated_count
 
     @property
     def corrupted_count(self) -> int:
-        if self._corrupted_count is None:
-            self._corrupted_count = sum(1 for e in self.entries if e.is_corrupted)
         return self._corrupted_count
 
-    def freeze(self) -> None:
-        """Pre-compute the cached views. Call once after `entries` is fully
-        populated by the loader — avoids per-property re-walks during nav.
-        Single pass instead of four separate walks (matters at 100k entries)."""
-        train: list[ImageEntry] = []
-        val: list[ImageEntry] = []
-        annotated = corrupted = 0
-        for e in self.entries:
-            if e.split == YOLO_TRAIN_DIR:
-                train.append(e)
-            elif e.split == YOLO_VAL_DIR:
-                val.append(e)
-            if e.has_label:
-                annotated += 1
-            if e.is_corrupted:
-                corrupted += 1
-        self._train_entries = train
-        self._val_entries = val
-        self._annotated_count = annotated
-        self._corrupted_count = corrupted
-
-    def invalidate_cache(self) -> None:
-        """Discard cached views — call if `entries` is mutated after freeze."""
-        self._train_entries = None
-        self._val_entries = None
-        self._annotated_count = None
-        self._corrupted_count = None
+    def update_entry(
+        self,
+        gidx: int,
+        *,
+        has_label: bool | None = None,
+        is_corrupted: bool | None = None,
+    ) -> ImageEntry:
+        """Change an entry's status and keep the counters in step. Every
+        status change (e.g. a save) goes through here."""
+        e = self.entries[gidx]
+        if has_label is not None and has_label != e.has_label:
+            e.has_label = has_label
+            self._annotated_count += 1 if has_label else -1
+        if is_corrupted is not None and is_corrupted != e.is_corrupted:
+            e.is_corrupted = is_corrupted
+            self._corrupted_count += 1 if is_corrupted else -1
+        return e
 
 
 def _apply_yaml_kpt_config(index: DatasetIndex) -> None:
@@ -268,6 +349,7 @@ def load_flat_dataset(root: Path) -> DatasetIndex:
     # Walk via os.walk: avoids Path-allocation overhead of rglob. Label
     # existence comes from one scandir per label dir (stem set, same trick as
     # the split loader) instead of one stat() per image.
+    found: list[ImageEntry] = []
     stem_cache: dict[Path, set[str]] = {}
     for dirpath, _, filenames in os.walk(root):
         for fn in filenames:
@@ -280,21 +362,42 @@ def load_flat_dataset(root: Path) -> DatasetIndex:
             stems = stem_cache.get(lbl_dir)
             if stems is None:
                 stems = stem_cache[lbl_dir] = _build_label_stem_set(lbl_dir)
-            has_label = fn[:dot] in stems
-            entry = ImageEntry(
-                image_path=img_path,
-                label_path=str(lbl_path),
-                split=YOLO_TRAIN_DIR,
-                is_corrupted=False,
-                has_label=has_label,
+            found.append(
+                ImageEntry(
+                    image_path=img_path,
+                    label_path=str(lbl_path),
+                    split=YOLO_TRAIN_DIR,
+                    has_label=fn[:dot] in stems,
+                )
             )
-            index.entries.append(entry)
 
-    index.entries.sort(key=operator.attrgetter("image_path"))
+    found.sort(key=operator.attrgetter("image_path"))
+    index.extend(found)
     _apply_yaml_kpt_config(index)
-    index.freeze()
     logger.info("Indexed %d images (flat) in %s", index.total, root)
     return index
+
+
+def _iter_split(root: Path, split: str) -> Iterator[ImageEntry]:
+    """Entries of one split of a structured dataset, in name order."""
+    img_dir = root / YOLO_IMAGES_SUBDIR / split
+    if not img_dir.is_dir():
+        return
+    lbl_dir = root / YOLO_LABELS_SUBDIR / split
+    # One pass over labels gives O(1) per-image lookups below.
+    label_stems = _build_label_stem_set(lbl_dir)
+    # String concat, not Path arithmetic: 2 Path objects per entry was the
+    # dominant indexing allocation at 100k images.
+    lbl_prefix = str(lbl_dir) + os.sep
+    for entry in _scan_images(img_dir):
+        name = entry.name
+        stem = name[: name.rfind(".")]
+        yield ImageEntry(
+            image_path=entry.path,
+            label_path=lbl_prefix + stem + YOLO_LABEL_EXT,
+            split=split,
+            has_label=stem in label_stems,
+        )
 
 
 def load_dataset(root: str | Path) -> DatasetIndex:
@@ -305,31 +408,9 @@ def load_dataset(root: str | Path) -> DatasetIndex:
         index.yaml_path = yaml
 
     for split in (YOLO_TRAIN_DIR, YOLO_VAL_DIR):
-        img_dir = root / YOLO_IMAGES_SUBDIR / split
-        if not img_dir.is_dir():
-            continue
-        lbl_dir = root / YOLO_LABELS_SUBDIR / split
-        # One pass over labels gives O(1) per-image lookups below.
-        label_stems = _build_label_stem_set(lbl_dir)
-        # String concat, not Path arithmetic: 2 Path objects per entry was the
-        # dominant indexing allocation at 100k images.
-        lbl_prefix = str(lbl_dir) + os.sep
-        for entry in _scan_images(img_dir):
-            name = entry.name
-            dot = name.rfind(".")
-            stem = name[:dot]
-            index.entries.append(
-                ImageEntry(
-                    image_path=entry.path,
-                    label_path=lbl_prefix + stem + YOLO_LABEL_EXT,
-                    split=split,
-                    is_corrupted=False,
-                    has_label=stem in label_stems,
-                )
-            )
+        index.extend(_iter_split(root, split))
 
     _apply_yaml_kpt_config(index)
-    index.freeze()
     logger.info("Indexed %d images in %s", index.total, root)
     return index
 
@@ -338,8 +419,11 @@ def stream_dataset(
     root: str | Path,
     chunk_size: int = 2000,
 ):
-    """Generator that yields DatasetIndex chunks for progressive UI updates.
-    Each yield is a partial index — caller accumulates entries."""
+    """Generator that yields `(index, is_final)` for progressive UI updates.
+
+    The same index object is yielded every time, extended by up to
+    `chunk_size` entries per yield; positions, split lists and counters are
+    already valid on partial yields."""
     root = Path(root).resolve()
     index = DatasetIndex(root=root)
     yaml = root / DATA_YAML_FILENAME
@@ -347,35 +431,16 @@ def stream_dataset(
         index.yaml_path = yaml
 
     chunk: list[ImageEntry] = []
-
     for split in (YOLO_TRAIN_DIR, YOLO_VAL_DIR):
-        img_dir = root / YOLO_IMAGES_SUBDIR / split
-        if not img_dir.is_dir():
-            continue
-        lbl_dir = root / YOLO_LABELS_SUBDIR / split
-        label_stems = _build_label_stem_set(lbl_dir)
-        lbl_prefix = str(lbl_dir) + os.sep  # see load_dataset — avoids 2 Paths/entry
-        for entry in _scan_images(img_dir):
-            name = entry.name
-            dot = name.rfind(".")
-            stem = name[:dot]
-            chunk.append(
-                ImageEntry(
-                    image_path=entry.path,
-                    label_path=lbl_prefix + stem + YOLO_LABEL_EXT,
-                    split=split,
-                    is_corrupted=False,
-                    has_label=stem in label_stems,
-                )
-            )
+        for entry in _iter_split(root, split):
+            chunk.append(entry)
             if len(chunk) >= chunk_size:
-                index.entries.extend(chunk)
+                index.extend(chunk)
                 chunk = []
                 yield index, False  # partial
 
     if chunk:
-        index.entries.extend(chunk)
+        index.extend(chunk)
 
     _apply_yaml_kpt_config(index)
-    index.freeze()
     yield index, True  # final
