@@ -40,7 +40,13 @@ from profannotate.config.constants import (
     YOLO_VAL_DIR,
 )
 from profannotate.core.annotation.models import ImageAnnotations, Modality
-from profannotate.core.dataset.loader import DatasetIndex, ImageEntry
+from profannotate.core.dataset.loader import (
+    DatasetConfig,
+    DatasetIndex,
+    ImageEntry,
+    class_histogram,
+    new_index,
+)
 from profannotate.core.dataset.validator import (
     SCENARIO_EMPTY,
     SCENARIO_IMAGES_ONLY_FLAT,
@@ -178,55 +184,76 @@ class _SegConvertWorker(QObject):
 
 
 class _DatasetIndexLoader(QObject):
-    chunk_ready = Signal(object, bool)  # (partial_index, is_final)
+    """Reads a dataset on a worker thread and hands the GUI thread what it
+    found: the data.yaml config first, then fresh lists of entries. The GUI
+    thread owns the index and extends it, so nothing is shared while the
+    load runs. Every signal carries the load's generation; the window drops
+    signals from a load it has since replaced."""
+
+    config_ready = Signal(int, object)  # (gen, DatasetConfig)
+    chunk_ready = Signal(int, object)  # (gen, list[ImageEntry]) in no index yet
+    finished = Signal(int)
     status = Signal(str)
     read_only = Signal()
     failed = Signal(str)
 
-    def __init__(self, root: Path, flat: bool = False, gen_yaml: bool = False) -> None:
+    def __init__(
+        self, root: Path, flat: bool = False, gen_yaml: bool = False, gen: int = 0
+    ) -> None:
         super().__init__()
         self._root = root
         self._flat = flat
         self._gen_yaml = gen_yaml
+        self._gen = gen
         self._stop = False  # set from the GUI thread to abort between chunks
 
     def run(self) -> None:
         try:
-            # generate_yaml scans every label file to detect classes/keypoints
-            # — seconds of work on large datasets, so it must run here, not on
-            # the GUI thread.
-            if self._gen_yaml and not (self._root / "data.yaml").exists():
-                generate_yaml(self._root)
-            if self._flat:
-                from profannotate.core.dataset.loader import load_flat_dataset
-
-                idx = load_flat_dataset(self._root)
-                self.chunk_ready.emit(idx, True)
-            else:
-                from profannotate.core.annotation.writer import (
-                    dataset_writable,
-                    materialize_empty_labels,
-                )
-                from profannotate.core.dataset.loader import stream_dataset
-
-                # Guarantee a labels tree + an empty .txt per image before
-                # indexing, so the dataset always carries the mapped label
-                # files (filled later by auto-annotate or manual saves). On
-                # read-only media we skip creation and warn the annotator —
-                # viewing still works.
-                if dataset_writable(self._root):
-                    created = materialize_empty_labels(self._root)
-                    if created:
-                        self.status.emit(f"Prepared labels folder — {created} new empty file(s).")
-                else:
-                    self.read_only.emit()
-
-                for partial_index, is_final in stream_dataset(self._root):
-                    if self._stop:
-                        return
-                    self.chunk_ready.emit(partial_index, is_final)
+            self._run()
         except Exception as exc:
             self.failed.emit(str(exc))
+
+    def _run(self) -> None:
+        from profannotate.core.dataset.loader import (
+            flat_entries,
+            iter_entry_chunks,
+            read_dataset_config,
+        )
+
+        # generate_yaml scans every label file to detect classes/keypoints
+        # — seconds of work on large datasets, so it must run here, not on
+        # the GUI thread.
+        if self._gen_yaml and not (self._root / "data.yaml").exists():
+            generate_yaml(self._root)
+        if not self._flat:
+            from profannotate.core.annotation.writer import (
+                dataset_writable,
+                materialize_empty_labels,
+            )
+
+            # Guarantee a labels tree + an empty .txt per image before
+            # indexing, so the dataset always carries the mapped label
+            # files (filled later by auto-annotate or manual saves). On
+            # read-only media we skip creation and warn the annotator —
+            # viewing still works.
+            if dataset_writable(self._root):
+                created = materialize_empty_labels(self._root)
+                if created:
+                    self.status.emit(f"Prepared labels folder — {created} new empty file(s).")
+            else:
+                self.read_only.emit()
+
+        # The config comes first, so the first image is shown with the
+        # dataset's keypoint count, not the schema's.
+        self.config_ready.emit(self._gen, read_dataset_config(self._root))
+        chunks = [flat_entries(self._root)] if self._flat else iter_entry_chunks(self._root)
+        for chunk in chunks:
+            if self._stop:
+                return
+            if chunk:
+                self.chunk_ready.emit(self._gen, chunk)
+        if not self._stop:
+            self.finished.emit(self._gen)
 
 
 class _BulkAutoAnnotateWorker(QObject):
@@ -505,7 +532,7 @@ class MainWindow(QMainWindow):
 
         self._modality_selector.modalities_changed.connect(self._canvas.set_visible_modalities)
         self._json_editor.annotation_edited.connect(self._on_json_edited)
-        self._yaml_editor.yaml_saved.connect(lambda _: None)
+        self._yaml_editor.yaml_saved.connect(self._on_yaml_saved)
 
         open_sc = QShortcut(QKeySequence("Ctrl+O"), self)
         open_sc.activated.connect(self._on_open_folder)
@@ -924,24 +951,25 @@ class MainWindow(QMainWindow):
             self._progress_dlg.show()
         self._progress_dlg.status("Indexing dataset…", "active")
 
-        self._load_thread = QThread()
-        self._load_worker = _DatasetIndexLoader(root, flat=flat, gen_yaml=gen_yaml)
-        self._load_worker.moveToThread(self._load_thread)
-        self._load_thread.started.connect(self._load_worker.run)
-        self._load_worker.chunk_ready.connect(
-            self._on_chunk_ready, Qt.ConnectionType.QueuedConnection
+        self._load_gen = getattr(self, "_load_gen", 0) + 1
+        thread = self._load_thread = QThread()
+        worker = self._load_worker = _DatasetIndexLoader(
+            root, flat=flat, gen_yaml=gen_yaml, gen=self._load_gen
         )
-        self._load_worker.status.connect(self._on_index_status, Qt.ConnectionType.QueuedConnection)
-        self._load_worker.read_only.connect(
-            self._on_dataset_read_only, Qt.ConnectionType.QueuedConnection
-        )
-        self._load_worker.failed.connect(self._on_bg_error, Qt.ConnectionType.QueuedConnection)
-        self._load_worker.chunk_ready.connect(
-            lambda _, is_final: self._load_thread.quit() if is_final else None,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self._load_thread.finished.connect(self._load_thread.deleteLater)
-        self._load_thread.start()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        queued = Qt.ConnectionType.QueuedConnection
+        worker.config_ready.connect(self._on_index_config, queued)
+        worker.chunk_ready.connect(self._on_index_chunk, queued)
+        worker.finished.connect(self._on_index_finished, queued)
+        worker.status.connect(self._on_index_status, queued)
+        worker.read_only.connect(self._on_dataset_read_only, queued)
+        worker.failed.connect(self._on_bg_error, queued)
+        # quit() is thread-safe, so these may run on the worker thread.
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
 
     def _on_index_status(self, message: str) -> None:
         if getattr(self, "_progress_dlg", None) is None:
@@ -955,30 +983,39 @@ class MainWindow(QMainWindow):
         if getattr(self, "_progress_dlg", None) is not None:
             self._progress_dlg.add_log("Dataset is read-only — labels can't be saved.", "error")
 
-    def _on_chunk_ready(self, index: "DatasetIndex", is_final: bool) -> None:
+    def _on_index_config(self, gen: int, config: DatasetConfig) -> None:
+        """A load's data.yaml config: start the dataset's (empty) index."""
+        if gen != self._load_gen:
+            return  # a load that has since been replaced
+        index = new_index(self._dataset_root)
+        index.apply_config(config)
         self._dataset_index = index
-
         # Grey out the Keypoints toggle for a keypoint-free dataset (N == 0) so it
         # can't be enabled — keypoints cannot be represented there.
         self._modality_selector.set_modality_enabled(Modality.KEYPOINTS, index.num_keypoints > 0)
+        self._file_explorer.load_index(index)
+        self._stats_panel.set_index(index)
 
+    def _on_index_chunk(self, gen: int, chunk: list) -> None:
+        """Entries streamed in: the index, the explorer rows and the stats
+        all grow here, on the GUI thread."""
+        index = self._dataset_index
+        if gen != self._load_gen or index is None:
+            return
+        index.extend(chunk)
+        self._file_explorer.append_entries(chunk)
+        self._stats_panel.refresh()
         if getattr(self, "_progress_dlg", None) is not None:
             self._progress_dlg.status(f"Indexed {index.total} images…", "active")
+        if self._current_entry is None and index.entries:
+            # First chunk: show the first image right away.
+            self._yaml_editor.load(self._dataset_root / "data.yaml")
+            self._load_entry_by_index(0)
 
-        if not is_final:
-            # First chunk: show UI immediately
-            if self._current_entry is None and index.entries:
-                self._file_explorer.load_index(index)
-                self._stats_panel.set_index(index)
-                self._yaml_editor.load(self._dataset_root / "data.yaml")
-                self._load_entry_by_index(0)
-            elif index.total % 1000 < 100:
-                # Refresh every ~1000 entries after that
-                self._file_explorer.load_index(index)
-                self._stats_panel.set_index(index)
+    def _on_index_finished(self, gen: int) -> None:
+        index = self._dataset_index
+        if gen != self._load_gen or index is None:
             return
-
-        # Final chunk
         if getattr(self, "_progress_dlg", None) is not None:
             self._progress_dlg.status(f"Indexed {index.total} images…", "done")
         self._close_progress_dialog()
@@ -1003,9 +1040,7 @@ class MainWindow(QMainWindow):
         self._yaml_editor.load(yaml_path)
         self._is_git_repo = is_git_repo(self._dataset_root)
         self._git_root = find_repo_root(self._dataset_root) if self._is_git_repo else None
-
-        self._file_explorer.load_index(index)
-        self._stats_panel.set_index(index)
+        self._stats_panel.refresh()
 
         if self._current_entry is None and index.entries:
             self._load_entry_by_index(0)
@@ -1254,9 +1289,13 @@ class MainWindow(QMainWindow):
         ):
             return
         if not self._autosave_current():
-            return  # violations shown; stay on the image so they can be fixed
+            # Violations shown; stay on the image so they can be fixed. A
+            # click in the explorer already moved its highlight: put it back.
+            self._file_explorer.set_current(self._current_entry)
+            return
         self._current_idx = idx
         self._current_entry = entries[idx]
+        self._file_explorer.set_current(self._current_entry)
         self._canvas.set_nav_label(idx + 1, len(entries))
         nk = self._dataset_index.num_keypoints
         names = (
@@ -1341,14 +1380,31 @@ class MainWindow(QMainWindow):
             self._schedule_autosave()
 
     def _on_save(self, ann: ImageAnnotations) -> None:
-        has_label = len(ann.instances) > 0
         self._dirty_map.pop(ann.image_path, None)
-        self._file_explorer.mark_saved(ann.image_path, has_label=has_label)
+        self._mark_written(ann)
         if not self._dirty_map and self._dataset_root:
             clear_session(self._dataset_root)
-        self._stats_panel.set_index(self._dataset_index)
         if self._json_editor._selected_idx is not None:
             self._json_editor._refresh_display(force=True)
+
+    def _mark_written(self, ann: ImageAnnotations) -> None:
+        """`ann` was just written to its label file: update the explorer row,
+        the index's annotated and per-class counts, and the stats."""
+        self._file_explorer.mark_saved(
+            ann.image_path,
+            has_label=len(ann.instances) > 0,
+            classes=class_histogram(i.class_id for i in ann.instances),
+        )
+        self._stats_panel.refresh()
+
+    def _on_yaml_saved(self, _text: str) -> None:
+        """data.yaml edited in the side panel: class names may have changed."""
+        if self._dataset_index is None or self._dataset_root is None:
+            return
+        from profannotate.core.dataset.yaml_handler import class_names_of, load_yaml
+
+        self._dataset_index.class_names = class_names_of(load_yaml(self._dataset_root))
+        self._stats_panel.refresh()
 
     # ── AutoSave Helper ───────────────────────────────────────────────────────
 
@@ -1390,11 +1446,10 @@ class MainWindow(QMainWindow):
             return True
 
         self._canvas.mark_saved()
-        self._file_explorer.mark_saved(ann.image_path, has_label=len(ann.instances) > 0)
+        self._mark_written(ann)
         self._dirty_map.pop(ann.image_path, None)
         if not self._dirty_map and self._dataset_root:
             clear_session(self._dataset_root)
-        self._stats_panel.set_index(self._dataset_index)
         self._status_bar.showMessage(f"✓  Auto-saved {name}", 2000)
         return True
 

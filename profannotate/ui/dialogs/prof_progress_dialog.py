@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from profannotate.ui.dialogs._parent import dialog_parent
 from profannotate.ui.dialogs._prof_layout import (
     _screen_metrics,
     build_prof_column,
@@ -44,6 +45,7 @@ class ProfProgressDialog(QDialog):
         subtitle: str = "Patience — the best work is never rushed.",
         parent: Optional[QWidget] = None,
     ) -> None:
+        parent = dialog_parent(parent)  # never a parentless (tiled) window
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)

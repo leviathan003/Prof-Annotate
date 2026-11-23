@@ -1,0 +1,152 @@
+"""Stats panel per-class counts (plan 2.1).
+
+Each class named in data.yaml gets a row with its instance count and the
+number of images containing it; ids the labels use but data.yaml doesn't name
+are flagged. Saves update the counts at once from the index; label files are
+read only for images whose classes are unknown, and only if they have a label.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from profannotate.core.annotation.models import Annotation, BBox
+from profannotate.core.dataset import loader
+
+pytestmark = pytest.mark.gui
+
+YAML = {"names": ["person", "car", "bike"], "kpt_shape": [0, 3]}
+BOX = ".5 .5 .2 .2"
+
+
+def _settled(win, qtbot) -> None:
+    panel = win._stats_panel
+    qtbot.waitUntil(
+        lambda: (
+            getattr(win, "_progress_dlg", None) is None
+            and win._dataset_index is not None
+            and win._dataset_index.classes_pending == 0
+            and panel._thread is None
+            and not panel._render_timer.isActive()
+        ),
+        timeout=5000,
+    )
+
+
+def _value(win, key: str) -> str:
+    return win._stats_panel._rows[key].text()
+
+
+@pytest.fixture
+def ds(make_dataset) -> Path:
+    return make_dataset(
+        train=3,
+        val=1,
+        yaml=YAML,
+        labels={
+            "train/img_000": f"0 {BOX}\n0 {BOX}\n1 {BOX}\n",
+            "train/img_001": f"0 {BOX}\n7 {BOX}\n",
+            "val/img_000": f"1 {BOX}\n",
+        },
+    )
+
+
+def test_rows_per_class(main_window, open_dataset, ds, qtbot) -> None:
+    win = main_window
+    open_dataset(win, ds)
+    _settled(win, qtbot)
+    assert _value(win, "0 person") == "3  ·  2 img"
+    assert _value(win, "1 car") == "2  ·  2 img"
+    assert _value(win, "2 bike") == "0  ·  0 img", "declared but unused classes still show"
+    undeclared = win._stats_panel._rows["7 (not in data.yaml)"]
+    assert undeclared.text() == "1  ·  1 img"
+    assert undeclared.objectName() == "stat_value_red"
+    assert "2 instance(s) in 2 of 4 image(s)" in win._stats_panel._rows["1 car"].toolTip()
+    assert _value(win, "CLASSES") == "", "no progress shown once every label is read"
+
+
+def test_save_updates_counts_without_a_rescan(
+    main_window, open_dataset, ds, qtbot, monkeypatch
+) -> None:
+    win = main_window
+    open_dataset(win, ds)
+    _settled(win, qtbot)
+    from profannotate.ui.widgets import stats_panel
+
+    reads: list[str] = []
+    monkeypatch.setattr(stats_panel, "read_label_classes", lambda p: reads.append(p) or ())
+
+    canvas = win._canvas
+    assert Path(canvas.image_path).name == "img_000.jpg"
+    canvas._undo.push(canvas._annotations)
+    canvas._annotations.add_instance(Annotation(2, bbox=BBox(0.5, 0.5, 0.4, 0.4)))
+    canvas._mark_dirty()
+    win._navigate_next()  # autosaves img_000: 0,0,1 + 2
+
+    assert _value(win, "2 bike") == "1  ·  1 img", "updated at once"
+    assert win._stats_panel._thread is None and reads == [], "no label was re-read"
+
+
+def test_unlabelled_images_are_never_opened(
+    main_window, open_dataset, ds, qtbot, monkeypatch
+) -> None:
+    from profannotate.ui.widgets import stats_panel
+
+    reads: list[str] = []
+    real = stats_panel.read_label_classes
+    monkeypatch.setattr(stats_panel, "read_label_classes", lambda p: reads.append(p) or real(p))
+    win = main_window
+    open_dataset(win, ds)
+    _settled(win, qtbot)
+    assert sorted(Path(p).name for p in reads) == ["img_000.txt", "img_000.txt", "img_001.txt"]
+    assert win._dataset_index.total == 4
+
+
+def test_renamed_class_in_data_yaml(main_window, open_dataset, ds, qtbot) -> None:
+    from profannotate.core.dataset.yaml_handler import load_yaml, save_yaml
+
+    win = main_window
+    open_dataset(win, ds)
+    _settled(win, qtbot)
+    data = load_yaml(ds)
+    data["names"] = ["human", "car", "bike"]
+    save_yaml(ds, data)
+    win._yaml_editor.yaml_saved.emit("")
+    assert _value(win, "0 human") == "3  ·  2 img"
+    assert "0 person" not in win._stats_panel._rows
+
+
+def test_counts_do_not_bleed_across_datasets(
+    main_window, open_dataset, ds, make_dataset, qtbot
+) -> None:
+    win = main_window
+    open_dataset(win, ds)
+    _settled(win, qtbot)
+    other = make_dataset(
+        train=1,
+        yaml={"names": ["dog"], "kpt_shape": [0, 3]},
+        labels={"train/img_000": f"0 {BOX}\n"},
+    )
+    open_dataset(win, other)
+    _settled(win, qtbot)
+    rows = win._stats_panel._rows
+    assert _value(win, "0 dog") == "1  ·  1 img"
+    assert not any(k.startswith(("1 ", "7 ")) for k in rows)
+
+
+def test_counts_follow_a_streaming_open(
+    main_window, open_dataset, make_dataset, qtbot, monkeypatch
+) -> None:
+    """Chunks keep arriving while the first scan runs; entries streamed in
+    meanwhile are read by a follow-up scan."""
+    real = loader.iter_entry_chunks
+    monkeypatch.setattr(loader, "iter_entry_chunks", lambda root, chunk_size=2: real(root, 2))
+    labels = {f"train/img_{i:03d}": f"{i % 2} {BOX}\n" for i in range(9)}
+    root = make_dataset(train=9, yaml={"names": ["a", "b"], "kpt_shape": [0, 3]}, labels=labels)
+    win = main_window
+    open_dataset(win, root)
+    _settled(win, qtbot)
+    assert win._dataset_index.class_counts() == {0: (5, 5), 1: (4, 4)}
+    assert _value(win, "0 a") == "5  ·  5 img"

@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from profannotate.config.skeleton import get_active_schema
 from profannotate.core.annotation.models import Modality
+from profannotate.ui.dialogs._parent import dialog_parent
 
 logger = logging.getLogger(__name__)
 
@@ -755,6 +756,7 @@ class DatasetWizard(QDialog):
     _PAGE_EXEC = 6
 
     def __init__(self, sources: list[Path], output_parent: Path, parent=None) -> None:
+        parent = dialog_parent(parent)  # never a parentless (tiled) window
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from profannotate.ui.dialogs._parent import dialog_parent
 from profannotate.ui.dialogs._prof_layout import build_prof_column, screen_aware_size
 
 
@@ -55,6 +56,7 @@ class ProfDialog(QDialog):
         step_text: Optional[str] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
+        parent = dialog_parent(parent)  # never a parentless (tiled) window
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)

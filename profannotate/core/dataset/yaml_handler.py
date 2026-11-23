@@ -96,6 +96,26 @@ def save_yaml(root: str | Path, data: dict[str, Any]) -> bool:
 _KPT_KEYS = ("kpt_shape", "flip_idx", "keypoint_names")
 
 
+def class_names_of(data: dict[str, Any]) -> dict[int, str]:
+    """data.yaml `names` as id → name. Ultralytics accepts a list (position is
+    the id) or a mapping whose keys may be ints or digit strings; anything
+    else yields {}."""
+    names = data.get("names")
+    if isinstance(names, list):
+        return {i: str(n) for i, n in enumerate(names)}
+    if isinstance(names, dict):
+        out: dict[int, str] = {}
+        for k, v in names.items():
+            try:
+                cid = int(k)
+            except (TypeError, ValueError):
+                continue
+            if cid >= 0 and not isinstance(k, bool):
+                out[cid] = str(v)
+        return dict(sorted(out.items()))
+    return {}
+
+
 def _kpt_count(data: dict[str, Any]) -> int | None:
     shape = data.get("kpt_shape")
     try:

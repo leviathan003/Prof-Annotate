@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from profannotate.ui.dialogs._parent import dialog_parent
 from profannotate.ui.widgets.kpt_selection_panel import KeypointSelectionPanel
 
 
@@ -29,6 +30,7 @@ class KptSelectionDialog(QDialog):
     """
 
     def __init__(self, parent=None, preselected: list[str] | None = None) -> None:
+        parent = dialog_parent(parent)  # never a parentless (tiled) window
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)

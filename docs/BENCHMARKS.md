@@ -22,7 +22,8 @@ so every run starts from the same state.
 | index | `load_dataset` / `stream_dataset` in-process (median of 3), and the Python heap the index holds |
 | open | `MainWindow` open of a never-opened dataset: first image on screen, index complete, label files created on the way |
 | reopen | the same dataset opened again in the same session |
-| stats label rescan | the stats panel's full label re-read, which a debounce timer fires 5 s after the open |
+| stats label rescan | up to 1.5: the stats panel's full label re-read, which a debounce timer fired 5 s after the open (and after every burst of saves) |
+| class counts | from 2.1: time from the start of the open until the per-class counts are complete. Only labels whose classes are unknown are read, once; saves never trigger a re-read |
 | nav | one arrow-key step (`next`, `prev`) or explorer click (`select`), with image loading and prefetch stubbed out, at four positions in the dataset. A cost that grows with position is an O(N) scan |
 | prefetch | real canvas. Hit: step to an image that is already decoded. Next-not-ready: the step waited 3 s and the image was still not prefetched. Jump: open an image far from the current one. Window fill: time until the ±10 neighbours are decoded |
 | memory | RSS after open and at the end, peak RSS, decoded-image cache use / budget |
@@ -77,12 +78,53 @@ large changes. The nav rows and the index heap are stable.
   position fields per entry). `load_dataset` is within noise of before
   (interleaved A/B runs at 100k: 499-554 ms after, 487-533 ms before).
 
+### Step 2.1 (explorer and stats): what changed
+
+Same machine and datasets, HEAD `b3d8644` against this change, run back to
+back (this change twice, to show the spread).
+
+| | 10k before | 10k after (2 runs) | 100k before | 100k after (2 runs) |
+|---|---:|---:|---:|---:|
+| open: first image (ms) | 814 | 644 / 710 | 5,518 | 3,146 / 3,891 |
+| open: index complete (ms) | 450 | 463 / 537 | 5,513 | 3,209 / 3,970 |
+| reopen: first image (ms) | 114 | 210 / 251 | 1,034 | 1,005 / 1,201 |
+| reopen: index complete (ms) | 220 | 235 / 417 | 2,609 | 2,826 / 3,070 |
+| stats label rescan, old (ms) | 240 | – | 1,997 | – |
+| class counts complete, from open start (ms) | – | 847 / 925 | – | 5,748 / 7,621 |
+| nav next, train end (ms) | 0.01 | 0.26 / 0.26 | 0.01 | 0.29 / 0.37 |
+| explorer click, train end (ms) | 0.01 | 0.26 / 0.26 | 0.01 | 0.31 / 0.36 |
+| prefetch hit display (ms) | 1.1 | 1.7 / 2.0 | 1.0 | 1.7 / 2.4 |
+| jump (miss) display (ms) | 5.1 | 16.4 / 19.7 | 4.6 | 18.2 / 20.0 |
+| peak RSS (MB) | 188 | 190 / 188 | 418 | 394 / 391 |
+
+- **First open at 100k is about 2 s faster.** The loader hands the GUI thread
+  fresh chunks and the explorer inserts their rows. Before, the explorer
+  rebuilt its whole model on every 2000-entry chunk.
+- **The first image uses the dataset's keypoint count.** data.yaml is read
+  before the first chunk. Before, the GUI read the index object the worker
+  was still extending, so on large datasets the first image was parsed with
+  the schema's 133 keypoints (the parser logged "kpt count 19 in file does
+  not match dataset default 133" in the before run, not in the after runs).
+- **Class counts no longer re-read every label.** The old panel read every
+  label file once on open and again 5 s after the stream and after every
+  burst of saves. The index now keeps each image's histogram: images without
+  a label are never opened, the rest are read once, and a save updates the
+  counts directly.
+- **Cost: about 0.3 ms per step and about 15 ms on a jump.** Every step now
+  selects the image's row in the explorer and scrolls to it. Selecting is
+  0.25-0.5 ms; repainting the QSS-styled tree viewport is about 6 ms
+  (offscreen), and on a jump that repaint runs before the decoded image is
+  shown. Both are far under the targets (5 ms bookkeeping, 50 ms display).
+
 ### Still open (week 2)
 
 - **Open at 100k: 5 s to the first image**, and the first open writes about
   40k empty label files (2.1: lazy labels, sqlite index cache).
-- **Stats rescan:** the stats panel re-reads every label (about 2 s at 100k)
-  5 s after every open and every burst of saves (2.1: index cache).
+- **Class counts on reopen** still read every label once (2.5-3 s of
+  background work at 100k); the sqlite index cache (2.1) will store the
+  histograms.
+- **Explorer repaint** costs about 6 ms per navigation step because of QSS
+  `::item` styling; a painting delegate in the 4.1 visual revamp should cut it.
 - **Prefetch stops at 80% of the cache budget.** With full-HD frames
   (6.2 MB decoded) the cache passes 80% after about 33 images and prefetch
   never runs again: hit rate 0 and 1 of 8 window fills (2.2: window-aware

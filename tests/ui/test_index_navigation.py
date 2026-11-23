@@ -73,7 +73,7 @@ def test_mark_saved_updates_index_counts(main_window, open_dataset, make_dataset
 
 def test_explorer_rows_do_not_grow_unannounced(qapp, tmp_path) -> None:
     """The index's split lists are live and grow while streaming; the model
-    keeps its own snapshot so rows never appear without a model reset."""
+    keeps its own rows, which grow only through append_entries (announced)."""
     from profannotate.ui.widgets.file_explorer import _FileModel
 
     idx = DatasetIndex(root=tmp_path)

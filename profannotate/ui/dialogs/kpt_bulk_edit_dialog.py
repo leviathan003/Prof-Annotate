@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from profannotate.ui.dialogs._parent import dialog_parent
 from profannotate.utils.fs import atomic_write_text
 
 
@@ -125,6 +126,7 @@ class KptBulkEditDialog(QDialog):
     dataset_updated = Signal(object)  # dict[Path, str]
 
     def __init__(self, dataset_root: Path, parent=None) -> None:
+        parent = dialog_parent(parent)  # never a parentless (tiled) window
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)

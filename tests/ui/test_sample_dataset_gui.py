@@ -54,8 +54,11 @@ def test_walk_every_image(opened, qtbot) -> None:
 
 
 def test_class_distribution_reaches_stats_panel(opened, qtbot) -> None:
-    qtbot.waitUntil(lambda: bool(opened._stats_panel._class_counts), timeout=8000)
-    assert opened._stats_panel._class_counts == {0: 99}
+    idx = opened._dataset_index
+    qtbot.waitUntil(lambda: idx.classes_pending == 0, timeout=8000)
+    assert idx.class_counts() == {0: (99, 10)}  # 99 persons in all 10 images
+    qtbot.waitUntil(lambda: "0 person" in opened._stats_panel._rows, timeout=3000)
+    assert opened._stats_panel._rows["0 person"].text() == "99  ·  10 img"
 
 
 def test_keypoint_edit_autosaves_only_that_point(opened, qtbot) -> None:
@@ -113,3 +116,43 @@ def test_bulk_kpt_removal_undo_restores_files_and_layout(opened, qtbot) -> None:
             len(i.keypoints) == 19 and i.mask is None for i in win._canvas._annotations.instances
         )
         win._navigate_next()
+
+
+def test_first_image_uses_the_dataset_keypoint_count(
+    main_window, sample_dataset, qtbot, monkeypatch
+) -> None:
+    """data.yaml is read before the first image is shown. The old loader
+    applied it after the whole stream to the index object the GUI thread was
+    already reading, so on a large dataset the first image was loaded with
+    the schema's 133 keypoints (and the parser warned about 19). Here the
+    stream pauses after its first chunk until the first image is loaded, as
+    it effectively does on a large dataset."""
+    import threading
+
+    from profannotate.core.dataset import loader
+
+    first_load = threading.Event()
+    real_chunks = loader.iter_entry_chunks
+
+    def _paused(root, chunk_size=2000):
+        for i, chunk in enumerate(real_chunks(root, 2)):
+            yield chunk
+            if i == 0:
+                first_load.wait(5)
+
+    monkeypatch.setattr(loader, "iter_entry_chunks", _paused)
+    win = main_window
+    seen: list[int] = []
+    real_load = win._canvas.load_entry
+
+    def _record(entry, *, num_keypoints, **kw):
+        seen.append(num_keypoints)
+        first_load.set()
+        return real_load(entry, num_keypoints=num_keypoints, **kw)
+
+    win._canvas.load_entry = _record
+    win._open_dataset(sample_dataset)
+    qtbot.waitUntil(
+        lambda: getattr(win, "_progress_dlg", None) is None and bool(seen), timeout=8000
+    )
+    assert seen[0] == 19

@@ -16,11 +16,13 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from profannotate.ui.dialogs._parent import dialog_parent
 from profannotate.ui.dialogs._prof_layout import build_prof_column, screen_aware_size
 
 
 class ErrorDialog(QDialog):
     def __init__(self, message: str, parent=None) -> None:
+        parent = dialog_parent(parent)  # never a parentless (tiled) window
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)

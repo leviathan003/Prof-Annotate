@@ -1449,7 +1449,13 @@ class AnnotationCanvas(QFrame):
             + "\n• ".join(parts)
             + "\n\nThis action will be added to the undo stack, but proceed with care."
         )
-        dlg = ConfirmDialog("Remove Annotation Instance?", body, "> Yes, remove it", "No, keep it")
+        dlg = ConfirmDialog(
+            "Remove Annotation Instance?",
+            body,
+            "> Yes, remove it",
+            "No, keep it",
+            parent=self.window(),  # parentless, it opened as its own tile in Hyprland
+        )
         if dlg.exec() != dlg.DialogCode.Accepted:
             return False
         self._undo.push(self._annotations)

@@ -19,11 +19,13 @@ from PySide6.QtWidgets import (
 )
 
 from profannotate.config.shortcuts import SHORTCUT_GROUPS
+from profannotate.ui.dialogs._parent import dialog_parent
 from profannotate.ui.dialogs._prof_layout import _screen_metrics, screen_aware_size
 
 
 class KeybindingsDialog(QDialog):
     def __init__(self, parent=None) -> None:
+        parent = dialog_parent(parent)  # never a parentless (tiled) window
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)

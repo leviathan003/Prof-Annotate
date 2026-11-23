@@ -39,6 +39,7 @@ def test_no_signal_dict_declarations() -> None:
 
 
 def test_class_counts_reach_the_stats_panel(qapp, make_dataset) -> None:
+    from profannotate.core.dataset.loader import load_dataset
     from profannotate.ui.widgets.stats_panel import _ClassScanWorker
 
     root = make_dataset(
@@ -48,11 +49,12 @@ def test_class_counts_reach_the_stats_panel(qapp, make_dataset) -> None:
             "train/img_001": "0 .5 .5 .1 .1\n",
         },
     )
-    worker = _ClassScanWorker(root)
+    entries = load_dataset(root).entries
+    worker = _ClassScanWorker(entries)
     got: list = []
-    worker.result_ready.connect(got.append)
-    worker.compute()
-    assert got == [{0: 2, 2: 1}]
+    worker.batch_ready.connect(got.append)
+    worker.run()
+    assert got == [[(entries[0], ((0, 1), (2, 1))), (entries[1], ((0, 1),))]]
 
 
 def test_bulk_kpt_edit_undo_payload_survives(qapp, make_dataset) -> None:

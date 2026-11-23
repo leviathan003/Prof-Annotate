@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import operator
 import os
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,6 +90,39 @@ def _scan_images(img_dir: Path) -> list[os.DirEntry]:
     return out
 
 
+ClassHist = tuple[tuple[int, int], ...]
+"""A label file's class histogram: sorted ``(class_id, instance_count)`` pairs.
+``()`` is a missing or empty label file."""
+
+NO_CLASSES: ClassHist = ()
+# Most images share a handful of histograms (e.g. "3 persons"); one shared
+# tuple each keeps 100k entries from holding 100k copies.
+_HISTS: dict[ClassHist, ClassHist] = {NO_CLASSES: NO_CLASSES}
+
+
+def class_histogram(class_ids: Iterable[int]) -> ClassHist:
+    hist = tuple(sorted(Counter(class_ids).items()))
+    return _HISTS.setdefault(hist, hist)
+
+
+def read_label_classes(label_path: str) -> ClassHist:
+    """Class histogram of a label file. Only the first field of each line is
+    read; a missing or unreadable file counts as empty."""
+    ids: list[int] = []
+    try:
+        with open(label_path, encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                head = line.split(None, 1)
+                if head:
+                    try:
+                        ids.append(int(head[0]))
+                    except ValueError:
+                        pass
+    except OSError:
+        return NO_CLASSES
+    return class_histogram(ids)
+
+
 @dataclass(eq=False, slots=True)
 class ImageEntry:
     """Lightweight index entry — full annotation loaded on demand.
@@ -102,6 +136,10 @@ class ImageEntry:
     turned every `list.index(entry)` into an O(N) walk building two tuples
     per element. `gidx` and `split_pos` are set by `DatasetIndex` when the
     entry is added, so finding an entry's neighbours is O(1).
+
+    `classes` is the saved label's class histogram, None until it has been
+    read. Change it only through `DatasetIndex.update_entry` / `fill_classes`,
+    which keep the per-class totals in step.
     """
 
     image_path: str
@@ -111,6 +149,7 @@ class ImageEntry:
     has_label: bool = False
     gidx: int = -1  # position in DatasetIndex.entries; -1 until added
     split_pos: int = -1  # position in DatasetIndex.split_entries(split)
+    classes: ClassHist | None = None
 
 
 def _new_splits() -> dict[str, list[ImageEntry]]:
@@ -126,9 +165,10 @@ class DatasetIndex:
     map, the per-split lists and the counters in step, which is what makes
     navigation and lookups O(1).
 
-    The per-split lists are live: they grow as a streaming load extends the
-    index. An entry's positions are set before it is appended, so a reader on
-    another thread never sees an entry without them.
+    The per-split lists are live: they grow as the index is extended. The GUI
+    only ever extends its index on the GUI thread (a streaming load hands it
+    fresh chunks from `iter_entry_chunks`), so views never see rows appear
+    without being told.
     """
 
     root: Path
@@ -143,12 +183,19 @@ class DatasetIndex:
     # None means "unresolved" → num_keypoints falls back to the active schema,
     # preserving legacy behavior for datasets that declare no kpt config.
     _keypoint_count: int | None = field(default=None, repr=False)
+    # data.yaml `names` as id → name ({} when it declares none).
+    class_names: dict[int, str] = field(default_factory=dict)
 
     # image_path → position in `entries`.
     path_to_gidx: dict[str, int] = field(default_factory=dict, repr=False)
     _splits: dict[str, list[ImageEntry]] = field(default_factory=_new_splits, repr=False)
     _annotated_count: int = field(default=0, repr=False)
     _corrupted_count: int = field(default=0, repr=False)
+    # Totals over the entries whose `classes` is known: id → instances, and
+    # id → images containing that class. Ids drop out when they reach 0.
+    _class_instances: dict[int, int] = field(default_factory=dict, repr=False)
+    _class_images: dict[int, int] = field(default_factory=dict, repr=False)
+    _classes_known: int = field(default=0, repr=False)
 
     def __post_init__(self) -> None:
         if self.entries:
@@ -176,6 +223,9 @@ class DatasetIndex:
                 annotated += 1
             if e.is_corrupted:
                 corrupted += 1
+            if e.classes is not None:
+                self._count_classes(e.classes, 1)
+                self._classes_known += 1
         self._annotated_count += annotated
         self._corrupted_count += corrupted
 
@@ -189,7 +239,16 @@ class DatasetIndex:
         self.path_to_gidx = {}
         self._splits = _new_splits()
         self._annotated_count = self._corrupted_count = 0
+        self._class_instances, self._class_images = {}, {}
+        self._classes_known = 0
         self.extend(entries)
+
+    def apply_config(self, config: DatasetConfig) -> None:
+        """Take the keypoint layout and class names read from data.yaml."""
+        self.active_keypoint_names = list(config.keypoint_names)
+        self._keypoint_count = config.keypoint_count
+        self.kpt_config_needs_prompt = config.needs_prompt
+        self.class_names = dict(config.class_names)
 
     # ── Lookups (all O(1)) ────────────────────────────────────────────────────
 
@@ -257,12 +316,24 @@ class DatasetIndex:
     def corrupted_count(self) -> int:
         return self._corrupted_count
 
+    @property
+    def classes_pending(self) -> int:
+        """Entries whose class histogram has not been read yet."""
+        return len(self.entries) - self._classes_known
+
+    def class_counts(self) -> dict[int, tuple[int, int]]:
+        """class id → (instances, images containing it), over the entries
+        whose histogram is known."""
+        imgs = self._class_images
+        return {cid: (n, imgs[cid]) for cid, n in self._class_instances.items()}
+
     def update_entry(
         self,
         gidx: int,
         *,
         has_label: bool | None = None,
         is_corrupted: bool | None = None,
+        classes: ClassHist | None = None,
     ) -> ImageEntry:
         """Change an entry's status and keep the counters in step. Every
         status change (e.g. a save) goes through here."""
@@ -273,79 +344,129 @@ class DatasetIndex:
         if is_corrupted is not None and is_corrupted != e.is_corrupted:
             e.is_corrupted = is_corrupted
             self._corrupted_count += 1 if is_corrupted else -1
+        if classes is not None:
+            self._set_classes(e, classes)
         return e
 
+    def fill_classes(self, results: Iterable[tuple[ImageEntry, ClassHist]]) -> int:
+        """Record histograms read in the background. An entry whose histogram
+        is already known (it was saved meanwhile) keeps it: the save is newer
+        than the read. Entries not in this index are ignored. Returns how many
+        were recorded."""
+        entries = self.entries
+        n = len(entries)
+        filled = 0
+        for e, hist in results:
+            g = e.gidx
+            if e.classes is None and 0 <= g < n and entries[g] is e:
+                self._set_classes(e, hist)
+                filled += 1
+        return filled
 
-def _apply_yaml_kpt_config(index: DatasetIndex) -> None:
+    def _set_classes(self, e: ImageEntry, hist: ClassHist) -> None:
+        old = e.classes
+        if old is None:
+            self._classes_known += 1
+        elif old == hist:
+            return
+        else:
+            self._count_classes(old, -1)
+        e.classes = hist
+        self._count_classes(hist, 1)
+
+    def _count_classes(self, hist: ClassHist, sign: int) -> None:
+        inst, imgs = self._class_instances, self._class_images
+        for cid, n in hist:
+            left = imgs.get(cid, 0) + sign
+            if left > 0:
+                imgs[cid] = left
+                inst[cid] = inst.get(cid, 0) + sign * n
+            else:
+                imgs.pop(cid, None)
+                inst.pop(cid, None)
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetConfig:
+    """What data.yaml says about a dataset, resolved by `read_dataset_config`."""
+
+    keypoint_names: tuple[str, ...] = ()
+    # None = unresolved: num_keypoints falls back to the active schema.
+    keypoint_count: int | None = None
+    needs_prompt: bool = False
+    class_names: dict[int, str] = field(default_factory=dict)
+
+
+def read_dataset_config(root: str | Path) -> DatasetConfig:
     """
-    Read kpt_shape / keypoint_names from data.yaml into the index.
-    If both are missing, infer the count from existing label files (or fall back
-    to the full skeleton) and write the result back so the yaml is canonical.
+    Read kpt_shape / keypoint_names and the class names from data.yaml.
+    If both keypoint keys are missing, infer the count from existing label
+    files (sample-capped) and write the result back so the yaml is canonical.
     """
     from profannotate.core.dataset.yaml_handler import (
+        class_names_of,
         load_yaml,
         resolve_keypoint_count,
         save_yaml,
     )
 
-    data = load_yaml(index.root)
+    root = Path(root)
+    data = load_yaml(root)
+    classes = class_names_of(data)
     names = data.get("keypoint_names")
     shape = data.get("kpt_shape")
 
+    def _config(kpt_names: list[str], count: int | None, prompt: bool = False) -> DatasetConfig:
+        return DatasetConfig(tuple(kpt_names), count, prompt, classes)
+
     if isinstance(names, list) and names:
-        index.active_keypoint_names = list(names)
-        index._keypoint_count = len(names)
         if not (isinstance(shape, list) and len(shape) == 2 and shape[0] == len(names)):
             data["kpt_shape"] = [len(names), 3]
             data["keypoint_names"] = list(names)
-            save_yaml(index.root, data)
-        return
+            save_yaml(root, data)
+        return _config(list(names), len(names))
+
+    default_names = get_active_schema().names_in_order()
+
+    def _synth(n: int) -> list[str]:
+        return default_names[:n] if n <= len(default_names) else [f"kpt_{i}" for i in range(n)]
 
     if isinstance(shape, list) and len(shape) == 2 and isinstance(shape[0], int):
         n = shape[0]
         # An explicit kpt_shape is authoritative — including [0, 3], which
         # declares a genuinely keypoint-free (bbox / bbox+seg) dataset.
-        default_names = get_active_schema().names_in_order()
-        synthesized = (
-            default_names[:n] if n <= len(default_names) else [f"kpt_{i}" for i in range(n)]
-        )
-        index.active_keypoint_names = synthesized
-        index._keypoint_count = n
+        synthesized = _synth(n)
         data["keypoint_names"] = synthesized
-        save_yaml(index.root, data)
-        return
+        save_yaml(root, data)
+        return _config(synthesized, n)
 
     # Neither key present — resolve from label geometry where possible.
-    default_names = get_active_schema().names_in_order()
-    count, confident = resolve_keypoint_count(index.root)
+    count, confident = resolve_keypoint_count(root)
     if confident:
         # Recoverable: pure-pose N, or 0 for a detection dataset. Authoritative.
-        synthesized = (
-            default_names[:count]
-            if count <= len(default_names)
-            else [f"kpt_{i}" for i in range(count)]
-        )
-        index.active_keypoint_names = synthesized
-        index._keypoint_count = count
+        synthesized = _synth(count)
         data["kpt_shape"] = [count, 3]
         data["keypoint_names"] = synthesized
-        save_yaml(index.root, data)
-        return
+        save_yaml(root, data)
+        return _config(synthesized, count)
 
     # Ambiguous (masks present, N unrecoverable from counts) — the GUI must ask
-    # the annotator once. Leave _keypoint_count None (display falls back to the
+    # the annotator once. Leave the count unresolved (display falls back to the
     # schema until answered) and DON'T stamp a guessed skeleton into the yaml.
-    index.active_keypoint_names = default_names
-    index.kpt_config_needs_prompt = True
+    return _config(default_names, None, prompt=True)
 
 
-def load_flat_dataset(root: Path) -> DatasetIndex:
+def new_index(root: str | Path) -> DatasetIndex:
+    """An empty index for `root` (resolved), with its data.yaml path if any."""
     root = Path(root).resolve()
-    index = DatasetIndex(root=root)
     yaml = root / DATA_YAML_FILENAME
-    if yaml.exists():
-        index.yaml_path = yaml
+    return DatasetIndex(root=root, yaml_path=yaml if yaml.exists() else None)
 
+
+def flat_entries(root: str | Path) -> list[ImageEntry]:
+    """Every image under a flat dataset root (labels beside the images), in
+    path order, all in the train split."""
+    root = Path(root).resolve()
     # Walk via os.walk: avoids Path-allocation overhead of rglob. Label
     # existence comes from one scandir per label dir (stem set, same trick as
     # the split loader) instead of one stat() per image.
@@ -370,11 +491,15 @@ def load_flat_dataset(root: Path) -> DatasetIndex:
                     has_label=fn[:dot] in stems,
                 )
             )
-
     found.sort(key=operator.attrgetter("image_path"))
-    index.extend(found)
-    _apply_yaml_kpt_config(index)
-    logger.info("Indexed %d images (flat) in %s", index.total, root)
+    return found
+
+
+def load_flat_dataset(root: Path) -> DatasetIndex:
+    index = new_index(root)
+    index.apply_config(read_dataset_config(index.root))
+    index.extend(flat_entries(index.root))
+    logger.info("Indexed %d images (flat) in %s", index.total, index.root)
     return index
 
 
@@ -400,18 +525,28 @@ def _iter_split(root: Path, split: str) -> Iterator[ImageEntry]:
         )
 
 
-def load_dataset(root: str | Path) -> DatasetIndex:
+def iter_entry_chunks(root: str | Path, chunk_size: int = 2000) -> Iterator[list[ImageEntry]]:
+    """A structured dataset's entries (train, then val) in fresh lists of up
+    to `chunk_size`. The entries belong to no index yet, so a worker thread
+    can produce them while the GUI thread extends its own index."""
     root = Path(root).resolve()
-    index = DatasetIndex(root=root)
-    yaml = root / DATA_YAML_FILENAME
-    if yaml.exists():
-        index.yaml_path = yaml
-
+    chunk: list[ImageEntry] = []
     for split in (YOLO_TRAIN_DIR, YOLO_VAL_DIR):
-        index.extend(_iter_split(root, split))
+        for entry in _iter_split(root, split):
+            chunk.append(entry)
+            if len(chunk) >= chunk_size:
+                yield chunk
+                chunk = []
+    if chunk:
+        yield chunk
 
-    _apply_yaml_kpt_config(index)
-    logger.info("Indexed %d images in %s", index.total, root)
+
+def load_dataset(root: str | Path) -> DatasetIndex:
+    index = new_index(root)
+    index.apply_config(read_dataset_config(index.root))
+    for split in (YOLO_TRAIN_DIR, YOLO_VAL_DIR):
+        index.extend(_iter_split(index.root, split))
+    logger.info("Indexed %d images in %s", index.total, index.root)
     return index
 
 
@@ -419,28 +554,15 @@ def stream_dataset(
     root: str | Path,
     chunk_size: int = 2000,
 ):
-    """Generator that yields `(index, is_final)` for progressive UI updates.
+    """Generator that yields `(index, is_final)` for progressive updates on a
+    single thread (the GUI streams with `iter_entry_chunks` instead).
 
-    The same index object is yielded every time, extended by up to
-    `chunk_size` entries per yield; positions, split lists and counters are
-    already valid on partial yields."""
-    root = Path(root).resolve()
-    index = DatasetIndex(root=root)
-    yaml = root / DATA_YAML_FILENAME
-    if yaml.exists():
-        index.yaml_path = yaml
-
-    chunk: list[ImageEntry] = []
-    for split in (YOLO_TRAIN_DIR, YOLO_VAL_DIR):
-        for entry in _iter_split(root, split):
-            chunk.append(entry)
-            if len(chunk) >= chunk_size:
-                index.extend(chunk)
-                chunk = []
-                yield index, False  # partial
-
-    if chunk:
+    The data.yaml config is applied first. The same index object is yielded
+    every time, extended by up to `chunk_size` entries per yield; positions,
+    split lists and counters are already valid on partial yields."""
+    index = new_index(root)
+    index.apply_config(read_dataset_config(index.root))
+    for chunk in iter_entry_chunks(index.root, chunk_size):
         index.extend(chunk)
-
-    _apply_yaml_kpt_config(index)
+        yield index, False  # partial
     yield index, True  # final

@@ -19,11 +19,13 @@ from PySide6.QtWidgets import (
 
 from profannotate.config.constants import AUTOANNOTATE_HUMAN_WARNING
 from profannotate.core.annotation.models import Modality
+from profannotate.ui.dialogs._parent import dialog_parent
 from profannotate.ui.dialogs._prof_layout import build_prof_column, screen_aware_size
 
 
 class ModalityPrompt(QDialog):
     def __init__(self, title: str, show_warning: bool = False, parent=None) -> None:
+        parent = dialog_parent(parent)  # never a parentless (tiled) window
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)

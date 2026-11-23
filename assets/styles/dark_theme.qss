@@ -90,7 +90,7 @@ QTreeView {
 }
 QTreeView::item { padding: 2px 4px; }
 QTreeView::item:hover { background-color: #1A1A1A; }
-QTreeView::item:selected { background-color: #1C2D1C; color: #FFFFFF; font-weight: 700; }
+QTreeView::item:selected { background-color: #1C2D1C; font-weight: 700; }
 QTreeView::branch { background: #0F0F0F; }
 
 /* ── Buttons ── */
@@ -502,6 +502,7 @@ QLabel#exec_log_line[state="error"]  { color: #FF4444; font-weight: 700; }
 /* ── Stats Panel ── */
 QFrame#stats_panel { background-color: #0A0A0A; border-top: 1px solid #1A1A1A; }
 QLabel#stat_key   { color: #9A9A9A; font-size: 10px; font-weight: 600; letter-spacing: 1px; }
+QLabel#stat_section { color: #B8B8B8; font-size: 9px; font-weight: 800; letter-spacing: 2px; padding-top: 6px; }
 QLabel#stat_value { color: #ECECEC; font-size: 10px; font-weight: 700; }
 QLabel#stat_value_green  { color: #00FF88; font-size: 10px; font-weight: 700; }
 QLabel#stat_value_yellow { color: #FFD700; font-size: 10px; font-weight: 700; }

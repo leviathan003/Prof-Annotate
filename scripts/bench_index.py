@@ -350,33 +350,53 @@ class _Gui:
 
         win = self.win
         marks: dict[str, float] = {}
-        orig = type(win)._on_chunk_ready
+        cls = type(win)
+        # The window taps differ by version: since 2.1 the loader sends fresh
+        # chunks and a separate finished signal; before, one handler took
+        # (index, is_final).
+        streamed_chunks = hasattr(cls, "_on_index_chunk")
 
-        class _ChunkTap(QObject):
+        class _Tap(QObject):
             # A QObject created on the GUI thread, so the worker's queued
             # signal is delivered here (a plain closure would run on the
             # worker thread).
+            @Slot(int, object)
+            def on_chunk(self, gen, chunk) -> None:
+                marks.setdefault("first_chunk", perf_counter())
+                cls._on_index_chunk(win, gen, chunk)
+
+            @Slot(int)
+            def on_finished(self, gen) -> None:
+                cls._on_index_finished(win, gen)
+                marks["complete"] = perf_counter()
+
             @Slot(object, bool)
-            def on_chunk(self, index, is_final) -> None:
-                if "first_chunk" not in marks:
-                    marks["first_chunk"] = perf_counter()
-                orig(win, index, is_final)
+            def on_chunk_old(self, index, is_final) -> None:
+                marks.setdefault("first_chunk", perf_counter())
+                cls._on_chunk_ready(win, index, is_final)
                 if is_final:
                     marks["complete"] = perf_counter()
 
-        tap = _ChunkTap()
-        # _start_index_load connects self._on_chunk_ready, so an instance
-        # attribute set first is what the worker's signal reaches.
-        win._on_chunk_ready = tap.on_chunk
+        tap = _Tap()
+        # _start_index_load connects the window's bound handlers, so instance
+        # attributes set first are what the worker's signals reach.
+        taps = (
+            {"_on_index_chunk": tap.on_chunk, "_on_index_finished": tap.on_finished}
+            if streamed_chunks
+            else {"_on_chunk_ready": tap.on_chunk_old}
+        )
+        for name, slot in taps.items():
+            setattr(win, name, slot)
         self.rendered.clear()
-        t0 = perf_counter()
+        t0 = self._open_t0 = perf_counter()
         try:
             win._start_index_load(root, flat=False, gen_yaml=False)
             self.wait_until(lambda: "complete" in marks, timeout_s, "index complete")
             first_path = win._dataset_index.entries[0].image_path
             self.wait_until(lambda: first_path in self.rendered, timeout_s, "first image")
         finally:
-            del win._on_chunk_ready
+            for name in taps:
+                delattr(win, name)
         return {
             "first_chunk_ms": _ms(marks["first_chunk"] - t0),
             "first_image_ms": _ms(self.rendered[first_path] - t0),
@@ -387,14 +407,35 @@ class _Gui:
 
     def settle(self, timeout_s: float = 120) -> float | None:
         """Let the background work an open starts finish before measuring:
-        in-flight image decodes and the stats panel's label scan. A rescan
-        still waiting on its debounce timer is fired now, not mid-measurement.
-        Returns that rescan's duration in ms (None if none was pending)."""
+        in-flight image decodes and the stats panel's label scan.
+
+        Since 2.1 the panel reads each label's classes once after an open and
+        never rescans; returns the time from the start of the open until the
+        per-class counts were complete. Older code re-read every label on a
+        debounce timer; that rescan is fired now and its duration returned.
+        None if there was nothing to measure."""
         canvas = self.win._canvas
         stats = self.win._stats_panel
+        idx = self.win._dataset_index
 
         def _scan_idle() -> bool:
             return getattr(stats, "_thread", None) is None
+
+        if hasattr(idx, "classes_pending"):
+            done: list[float] = []
+
+            def _classes_done() -> bool:
+                if not done and idx.classes_pending == 0 and _scan_idle():
+                    done.append(perf_counter())
+                return bool(done)
+
+            self.wait_until(
+                lambda: _classes_done() and not getattr(canvas, "_inflight", None),
+                timeout_s,
+                "class counts and image decodes",
+            )
+            self.pump(20)
+            return _ms(done[0] - self._open_t0)
 
         self.wait_until(
             lambda: _scan_idle() and not getattr(canvas, "_inflight", None),
@@ -631,7 +672,7 @@ def print_report(res: dict) -> None:
         o = gui[key]
         extra = f" | created {o['label_files_created']:,} label files" if key == "open" else ""
         if o.get("class_scan_ms") is not None:
-            extra += f" | stats label rescan {o['class_scan_ms']:.0f} ms"
+            extra += f" | class counts {o['class_scan_ms']:.0f} ms"
         print(
             f"{key:<8} first image {o['first_image_ms']:.0f} ms | index complete "
             f"{o['complete_ms']:.0f} ms{extra}"
