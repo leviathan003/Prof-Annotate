@@ -7,12 +7,23 @@ The image on the canvas is always the tree's selected row, the way Zed's
 project panel marks the active file: `set_current` selects it, expands its
 split and scrolls only as far as needed. The row keeps its status colour
 while highlighted.
+
+A filter bar narrows the rows by name, split and label state. The model
+filters its own row lists (a list comprehension over the index) instead of
+going through a QSortFilterProxyModel, whose per-row Python callback costs
+seconds at 100k rows. While a filter is on, the arrow keys step through the
+listed rows (`visible_position`). Rows stay put when an image's state changes
+under the filter (a save does not make an "Unlabelled" row vanish under the
+cursor); the filter is re-applied when it changes.
 """
 
 from __future__ import annotations
 
+import operator
 import os
+from bisect import bisect_left
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Optional
 
 from PySide6.QtCore import (
@@ -21,13 +32,17 @@ from PySide6.QtCore import (
     QModelIndex,
     QPersistentModelIndex,
     Qt,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import QBrush, QColor, QFont, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFrame,
+    QHBoxLayout,
     QLabel,
+    QLineEdit,
     QStackedWidget,
     QStyledItemDelegate,
     QTreeView,
@@ -48,6 +63,35 @@ _SELECT_ROW = (
     QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows
 )
 
+_NO_FLAGS = Qt.ItemFlag.NoItemFlags
+_GROUP_FLAGS = Qt.ItemFlag.ItemIsEnabled
+_ROW_FLAGS = (
+    Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemNeverHasChildren
+)
+_SPLIT_POS = operator.attrgetter("split_pos")
+_FILTER_DELAY_MS = 150  # typing pause before the name filter is applied
+
+LABEL_ANY = "any"
+LABEL_LABELLED = "labelled"
+LABEL_UNLABELLED = "unlabelled"
+LABEL_UNSAVED = "unsaved"
+
+
+@dataclass(frozen=True, slots=True)
+class ExplorerFilter:
+    """Which images the explorer lists. Week 3 adds status and claimed-by."""
+
+    text: str = ""  # case-insensitive substring of the file name
+    split: Optional[str] = None  # "train" / "val"; None lists every split
+    label: str = LABEL_ANY  # LABEL_*
+
+    @property
+    def active(self) -> bool:
+        return bool(self.text) or self.split is not None or self.label != LABEL_ANY
+
+
+NO_FILTER = ExplorerFilter()
+
 _BRUSH_GROUP = QBrush(QColor("#E0E0E0"))
 _BRUSH_ANNOTATED = QBrush(QColor(COLOR_ANNOTATED))
 _BRUSH_PARTIAL = QBrush(QColor(COLOR_PARTIAL))
@@ -58,33 +102,103 @@ class _FileModel(QAbstractItemModel):
     """Two-level model: split groups, then that split's images.
 
     The model keeps its own row lists. They start as a copy of the index's
-    split lists and grow only through `append_entries`, which announces the
-    rows (beginInsertRows) — the index's own lists grow without telling
-    anyone. Rows are appended in the index's order, so an entry's row is its
-    `split_pos`.
+    split lists (the rows the filter accepts) and grow only through
+    `append_entries`, which announces the rows (beginInsertRows) — the
+    index's own lists grow without telling anyone. Rows keep the index's
+    order, so unfiltered an entry's row is its `split_pos`, and filtered it
+    is found by bisecting on `split_pos`.
     """
 
-    def __init__(self, index: DatasetIndex, parent=None) -> None:
+    def __init__(
+        self,
+        index: DatasetIndex,
+        parent=None,
+        filt: ExplorerFilter = NO_FILTER,
+        unsaved: Iterable[str] = (),
+    ) -> None:
         super().__init__(parent)
         self._index = index
+        self._filter = filt
+        self._unsaved: set[str] = set(unsaved)
         self._groups: list[tuple[str, list[ImageEntry]]] = []
         self._group_row: dict[str, int] = {}
+        self._build_groups()
+
+    def _build_groups(self) -> None:
+        self._groups, self._group_row = [], {}
+        index, filt = self._index, self._filter
         for split in _GROUP_ORDER:
-            self._add_group(split, list(index.split_entries(split)))
-        self._unsaved: set[str] = set()
+            if filt.split is not None and split != filt.split:
+                continue
+            entries = index.split_entries(split)
+            self._add_group(split, self._accepted(entries) if filt.active else list(entries))
 
     def _add_group(self, split: str, entries: list[ImageEntry]) -> None:
         self._group_row[split] = len(self._groups)
         self._groups.append((split, entries))
 
+    def _accepted(self, entries: list[ImageEntry]) -> list[ImageEntry]:
+        """A new list of the entries the filter lets through, in order. One
+        comprehension per criterion keeps it to about 20 ms per 100k entries."""
+        filt = self._filter
+        rows = entries
+        if filt.label == LABEL_LABELLED:
+            rows = [e for e in rows if e.has_label]
+        elif filt.label == LABEL_UNLABELLED:
+            rows = [e for e in rows if not e.has_label]
+        elif filt.label == LABEL_UNSAVED:
+            unsaved = self._unsaved
+            rows = [e for e in rows if e.image_path in unsaved]
+        if filt.text:
+            needle = filt.text.lower()
+            base = os.path.basename
+            rows = [e for e in rows if needle in base(e.image_path).lower()]
+        return list(rows) if rows is entries else rows
+
+    # ── Filtering ─────────────────────────────────────────────────────────────
+
+    @property
+    def filter(self) -> ExplorerFilter:
+        return self._filter
+
+    def set_filter(self, filt: ExplorerFilter) -> None:
+        self.beginResetModel()
+        self._filter = filt
+        self._build_groups()
+        self.endResetModel()
+
+    def visible_count(self) -> int:
+        return sum(len(rows) for _, rows in self._groups)
+
+    def visible_position(self, entry: ImageEntry) -> tuple[list[ImageEntry], int, bool] | None:
+        """While a filter is on: `(rows, pos, exact)` for stepping from
+        `entry` through the listed rows of its split. If the filter hides
+        `entry`, `pos` is where it would sit and `exact` is False; if it
+        hides the entry's whole split, the first listed split is used.
+        None when no filter is on."""
+        if not self._filter.active:
+            return None
+        g = self._group_row.get(entry.split)
+        if g is None:
+            return (self._groups[0][1], 0, False) if self._groups else ([], 0, False)
+        rows = self._groups[g][1]
+        pos = bisect_left(rows, entry.split_pos, key=_SPLIT_POS)
+        exact = pos < len(rows) and rows[pos] is entry
+        return rows, (pos % len(rows)) if rows else 0, exact
+
     # ── Updates ───────────────────────────────────────────────────────────────
 
     def append_entries(self, new: Iterable[ImageEntry]) -> None:
         """Add rows for entries the index has just gained, split by split."""
+        filt = self._filter
         by_split: dict[str, list[ImageEntry]] = {}
         for e in new:
             by_split.setdefault(e.split, []).append(e)
         for split, entries in by_split.items():
+            if filt.split is not None and split != filt.split:
+                continue
+            if filt.active:
+                entries = self._accepted(entries)  # may be empty: the total still grew
             g = self._group_row.get(split)
             if g is None:
                 g = len(self._groups)
@@ -93,9 +207,10 @@ class _FileModel(QAbstractItemModel):
                 self.endInsertRows()
             rows = self._groups[g][1]
             parent = self.index(g, 0)
-            self.beginInsertRows(parent, len(rows), len(rows) + len(entries) - 1)
-            rows.extend(entries)
-            self.endInsertRows()
+            if entries:
+                self.beginInsertRows(parent, len(rows), len(rows) + len(entries) - 1)
+                rows.extend(entries)
+                self.endInsertRows()
             self.dataChanged.emit(parent, parent)  # the "[N]" count in the label
 
     def mark_unsaved(self, image_path: str) -> None:
@@ -133,9 +248,11 @@ class _FileModel(QAbstractItemModel):
             return QModelIndex()
         rows = self._groups[g][1]
         row = entry.split_pos
+        if self._filter.active:
+            row = bisect_left(rows, row, key=_SPLIT_POS)
         if 0 <= row < len(rows) and rows[row] is entry:
             return self.createIndex(row, 0, g)
-        return QModelIndex()  # not announced to the view yet
+        return QModelIndex()  # filtered out, or not announced to the view yet
 
     def get_entry(self, index: QModelIndex) -> Optional[ImageEntry]:
         if not index.isValid() or index.internalId() == _GROUP:
@@ -150,12 +267,22 @@ class _FileModel(QAbstractItemModel):
 
     # ── QAbstractItemModel ────────────────────────────────────────────────────
 
+    # The view calls index() and flags() for every row it lays out (100k+ on
+    # a large dataset), so they stay minimal: no hasIndex() (two more calls
+    # back into Python per row) and flags built once, not per call.
+
     def index(self, row: int, col: int, parent: QModelIndex = QModelIndex()) -> QModelIndex:
-        if not self.hasIndex(row, col, parent):
+        if col != 0 or row < 0:
             return QModelIndex()
+        groups = self._groups
         if not parent.isValid():
-            return self.createIndex(row, col, _GROUP)
-        return self.createIndex(row, col, parent.row())
+            return self.createIndex(row, 0, _GROUP) if row < len(groups) else QModelIndex()
+        if parent.internalId() != _GROUP:
+            return QModelIndex()
+        g = parent.row()
+        if 0 <= g < len(groups) and row < len(groups[g][1]):
+            return self.createIndex(row, 0, g)
+        return QModelIndex()
 
     def parent(self, child: QModelIndex) -> QModelIndex:
         if not child.isValid():
@@ -175,14 +302,18 @@ class _FileModel(QAbstractItemModel):
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return 1
 
+    def hasChildren(self, parent: QModelIndex = QModelIndex()) -> bool:  # noqa: N802
+        if not parent.isValid():
+            return bool(self._groups)
+        return parent.internalId() == _GROUP and self.rowCount(parent) > 0
+
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:
         if not index.isValid():
-            return Qt.ItemFlag.NoItemFlags
-        if index.internalId() == _GROUP:
-            # Not selectable: the selection is the canvas image, and a click
-            # on a split header must not take it away.
-            return Qt.ItemFlag.ItemIsEnabled
-        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+            return _NO_FLAGS
+        # Split headers are not selectable: the selection is the canvas image,
+        # and a click on a header must not take it away. Image rows say they
+        # never have children, so the view doesn't ask each one.
+        return _GROUP_FLAGS if index.internalId() == _GROUP else _ROW_FLAGS
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
@@ -191,6 +322,9 @@ class _FileModel(QAbstractItemModel):
         if is_group:
             if role == Qt.ItemDataRole.DisplayRole:
                 name, entries = self._groups[index.row()]
+                if self._filter.active:
+                    total = len(self._index.split_entries(name))
+                    return f"|--{name.upper()}  [{len(entries)}/{total}]"
                 return f"|--{name.upper()}  [{len(entries)}]"
             if role == Qt.ItemDataRole.ForegroundRole:
                 return _BRUSH_GROUP
@@ -250,15 +384,33 @@ class _ExplorerTree(QTreeView):
             self.keyboard_moved.emit(after)
 
 
+class _FilterEdit(QLineEdit):
+    """Esc clears the filter text, or hands focus back when it is empty."""
+
+    escaped = Signal()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape:
+            if self.text():
+                self.clear()
+            else:
+                self.escaped.emit()
+            return
+        super().keyPressEvent(event)
+
+
 class FileExplorer(QFrame):
     file_selected = Signal(object)  # ImageEntry
     open_folder_requested = Signal()  # kept for external callers
+    filter_changed = Signal(object)  # ExplorerFilter
+    filter_finished = Signal()  # Enter / Esc in the filter field: focus the canvas
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("sidebar_panel")
         self._model: Optional[_FileModel] = None
         self._current_path: Optional[str] = None
+        self._filter = NO_FILTER
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -274,6 +426,8 @@ class FileExplorer(QFrame):
         self._root_label.setObjectName("explorer_root")
         self._root_label.setContentsMargins(8, 4, 8, 2)
         layout.addWidget(self._root_label)
+
+        layout.addWidget(self._build_filter_bar())
 
         # ── Stacked: placeholder hint  ←→  tree ───────────────────────────────
         self._stack = QStackedWidget()
@@ -302,16 +456,67 @@ class FileExplorer(QFrame):
 
         layout.addWidget(self._stack, stretch=1)
 
+    def _build_filter_bar(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("explorer_filter_bar")
+        col = QVBoxLayout(bar)
+        col.setContentsMargins(6, 2, 6, 4)
+        col.setSpacing(3)
+
+        self._filter_edit = _FilterEdit()
+        self._filter_edit.setObjectName("explorer_filter")
+        self._filter_edit.setPlaceholderText("Filter by name…  (Ctrl+P)")
+        self._filter_edit.setClearButtonEnabled(True)
+        col.addWidget(self._filter_edit)
+
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        self._split_combo = QComboBox()
+        self._split_combo.setObjectName("explorer_filter_combo")
+        for text, split in (("All splits", None), ("Train", "train"), ("Val", "val")):
+            self._split_combo.addItem(text, split)
+        self._label_combo = QComboBox()
+        self._label_combo.setObjectName("explorer_filter_combo")
+        for text, state in (
+            ("Any state", LABEL_ANY),
+            ("Labelled", LABEL_LABELLED),
+            ("Unlabelled", LABEL_UNLABELLED),
+            ("Unsaved", LABEL_UNSAVED),
+        ):
+            self._label_combo.addItem(text, state)
+        self._count_label = QLabel("")
+        self._count_label.setObjectName("dimmed")
+        row.addWidget(self._split_combo)
+        row.addWidget(self._label_combo)
+        row.addStretch()
+        row.addWidget(self._count_label)
+        col.addLayout(row)
+
+        # Typing is debounced so a 100k-row refilter doesn't run per key.
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(_FILTER_DELAY_MS)
+        self._filter_timer.timeout.connect(self._apply_filter)
+        self._filter_edit.textChanged.connect(lambda _t: self._filter_timer.start())
+        self._filter_edit.returnPressed.connect(self._on_filter_return)
+        self._filter_edit.escaped.connect(self.filter_finished)
+        self._split_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
+        self._label_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
+        return bar
+
     # ── Public API ────────────────────────────────────────────────────────────
 
     def load_index(self, index: DatasetIndex) -> None:
-        """Show `index` as it stands; later entries arrive via `append_entries`."""
+        """Show `index` as it stands; later entries arrive via `append_entries`.
+        Reloading the same dataset keeps the filter and the unsaved markers;
+        another dataset starts unfiltered."""
         self._root_label.setText(index.root.name)
         old = self._model
-        self._model = _FileModel(index, self)
-        if old is not None and old._index.root == index.root:
-            # Reloaded (e.g. after a dataset operation): keep the unsaved markers.
-            self._model._unsaved = set(old._unsaved)
+        same_root = old is not None and old._index.root == index.root
+        if not same_root and self._filter.active:
+            self._set_filter_widgets(NO_FILTER)
+            self._filter = NO_FILTER
+        self._model = _FileModel(index, self, self._filter, old._unsaved if same_root else ())
         self._tree.setModel(self._model)
         if old is not None:
             old.deleteLater()  # parented to this widget; would pile up otherwise
@@ -319,6 +524,7 @@ class FileExplorer(QFrame):
         for row in range(self._model.rowCount()):
             self._tree.expand(self._model.index(row, 0))
         self._stack.setCurrentIndex(1)
+        self._update_count()
         if self._current_path is not None:
             self._select_path(self._current_path)
 
@@ -332,6 +538,32 @@ class FileExplorer(QFrame):
             group = model.index(row, 0)
             if not self._tree.isExpanded(group):
                 self._tree.expand(group)
+        self._update_count()
+        if self._current_path is not None and not self._tree.selectionModel().hasSelection():
+            self._select_path(self._current_path)  # its row may only just be listed
+
+    # ── Filter ────────────────────────────────────────────────────────────────
+
+    @property
+    def filter(self) -> ExplorerFilter:
+        return self._filter
+
+    def set_filter(self, filt: ExplorerFilter) -> None:
+        """Set the filter (and the filter bar to match)."""
+        self._set_filter_widgets(filt)
+        self._apply_filter()
+
+    def focus_filter(self) -> None:
+        self._filter_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._filter_edit.selectAll()
+
+    def visible_position(self, entry: ImageEntry) -> tuple[list[ImageEntry], int, bool] | None:
+        """Where `entry` sits among the listed rows of its split while a
+        filter is on, for stepping through them: see
+        `_FileModel.visible_position`. None when no filter is on."""
+        if self._model is None:
+            return None
+        return self._model.visible_position(entry)
 
     def set_current(self, entry: Optional[ImageEntry]) -> None:
         """Highlight `entry` as the image on the canvas: select its row,
@@ -368,9 +600,68 @@ class FileExplorer(QFrame):
         self._current_path = None
         self._tree.setModel(None)
         self._root_label.setText("")
+        self._count_label.setText("")
         self._stack.setCurrentIndex(0)
 
     # ── Internals ─────────────────────────────────────────────────────────────
+
+    def _read_filter_widgets(self) -> ExplorerFilter:
+        return ExplorerFilter(
+            text=self._filter_edit.text().strip(),
+            split=self._split_combo.currentData(),
+            label=self._label_combo.currentData() or LABEL_ANY,
+        )
+
+    def _set_filter_widgets(self, filt: ExplorerFilter) -> None:
+        widgets = (self._filter_edit, self._split_combo, self._label_combo)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            self._filter_edit.setText(filt.text)
+            self._split_combo.setCurrentIndex(max(0, self._split_combo.findData(filt.split)))
+            self._label_combo.setCurrentIndex(max(0, self._label_combo.findData(filt.label)))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+    def _apply_filter(self) -> None:
+        self._filter_timer.stop()
+        filt = self._read_filter_widgets()
+        if filt == self._filter:
+            return
+        self._filter = filt
+        model = self._model
+        if model is not None:
+            model.set_filter(filt)
+            for row in range(model.rowCount()):
+                self._tree.expand(model.index(row, 0))
+            self._update_count()
+            if self._current_path is not None:
+                self._select_path(self._current_path)
+        self.filter_changed.emit(filt)
+
+    def _on_filter_return(self) -> None:
+        """Apply at once; if the canvas image isn't listed, open the first
+        image that is. Then hand focus back to the canvas."""
+        self._apply_filter()
+        model = self._model
+        if model is not None and self._filter.active:
+            listed = (
+                self._current_path is not None
+                and model.index_for_path(self._current_path).isValid()
+            )
+            if not listed:
+                first = next((rows[0] for _, rows in model._groups if rows), None)
+                if first is not None:
+                    self.file_selected.emit(first)
+        self.filter_finished.emit()
+
+    def _update_count(self) -> None:
+        model = self._model
+        if model is None or not self._filter.active:
+            self._count_label.setText("")
+            return
+        self._count_label.setText(f"{model.visible_count()} / {model._index.total}")
 
     def _select_path(self, image_path: str) -> None:
         if self._model is None:

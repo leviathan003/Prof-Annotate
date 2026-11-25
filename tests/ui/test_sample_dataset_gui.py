@@ -129,18 +129,18 @@ def test_first_image_uses_the_dataset_keypoint_count(
     it effectively does on a large dataset."""
     import threading
 
-    from profannotate.core.dataset import loader
+    from profannotate.core.dataset.index_cache import DatasetScan
 
     first_load = threading.Event()
-    real_chunks = loader.iter_entry_chunks
+    real_chunks = DatasetScan.chunks
 
-    def _paused(root, chunk_size=2000):
-        for i, chunk in enumerate(real_chunks(root, 2)):
+    def _paused(self, chunk_size=2000):
+        for i, chunk in enumerate(real_chunks(self, 2)):
             yield chunk
             if i == 0:
                 first_load.wait(5)
 
-    monkeypatch.setattr(loader, "iter_entry_chunks", _paused)
+    monkeypatch.setattr(DatasetScan, "chunks", _paused)
     win = main_window
     seen: list[int] = []
     real_load = win._canvas.load_entry

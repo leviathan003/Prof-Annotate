@@ -11,17 +11,18 @@ python scripts/bench_index.py --json results.json
 pytest -m bench                                                 # asserts the targets reached so far
 ```
 
-The app runs offscreen with a throwaway HOME, so real settings and sessions are
-never touched. Label files the app creates during an open are deleted again,
-so every run starts from the same state.
+The app runs offscreen with a throwaway HOME, so real settings, sessions and
+the index cache are never touched, and every run starts with an empty index
+cache. Before 2.1 an open created empty label files; the benchmark deletes them
+again, so every run starts from the same state.
 
 ## What the numbers mean
 
 | Row | Measures |
 |---|---|
 | index | `load_dataset` / `stream_dataset` in-process (median of 3), and the Python heap the index holds |
-| open | `MainWindow` open of a never-opened dataset: first image on screen, index complete, label files created on the way |
-| reopen | the same dataset opened again in the same session |
+| open | `MainWindow` open of a never-opened dataset (from 2.1: no index cache yet): first image on screen, index complete, label files created on the way |
+| reopen | the same dataset opened again in the same session (from 2.1: with the index cache the first open wrote) |
 | stats label rescan | up to 1.5: the stats panel's full label re-read, which a debounce timer fired 5 s after the open (and after every burst of saves) |
 | class counts | from 2.1: time from the start of the open until the per-class counts are complete. Only labels whose classes are unknown are read, once; saves never trigger a re-read |
 | nav | one arrow-key step (`next`, `prev`) or explorer click (`select`), with image loading and prefetch stubbed out, at four positions in the dataset. A cost that grows with position is an O(N) scan |
@@ -116,13 +117,59 @@ back (this change twice, to show the spread).
   (offscreen), and on a jump that repaint runs before the decoded image is
   shown. Both are far under the targets (5 ms bookkeeping, 50 ms display).
 
+### Step 2.1 (lazy labels, index cache, explorer filter): what changed
+
+Same machine, 64x48 datasets on tmpfs. HEAD `5349214` three times against
+this change twice; ranges are the spread over the runs.
+
+| | 10k before | 10k after | 100k before | 100k after |
+|---|---:|---:|---:|---:|
+| open: first image (ms) | 657-771 | 797-809 | 2,753-3,067 | 1,468-1,475 |
+| open: index complete (ms) | 497-753 | 352-366 | 2,802-3,118 | 1,536-1,562 |
+| open: label files created | 3,928 | 0 | 39,895 | 0 |
+| open: class counts complete (ms) | 846-1,093 | 843-861 | 5,070-5,634 | 5,031-5,199 |
+| reopen: first image (ms) | 227-237 | 127-144 | 952-1,155 | 889-913 |
+| reopen: index complete (ms) | 380-488 | 152-173 | 2,577-2,942 | 1,986-2,006 |
+| reopen: class counts complete (ms) | 718-818 | 294-310 | 4,832-5,390 | 2,701-2,834 |
+| reopen: labels read | 6,072 | 0 | 60,105 | 0 |
+| load_dataset, uncached (ms) | 45-57 | 60-73 | 508-580 | 722-749 |
+| nav next, train end (ms) | 0.27-0.29 | 0.33 | 0.17-0.18 | 0.14-0.20 |
+| prefetch hit display (ms) | 1.6-2.0 | 1.6-1.9 | 1.5-1.6 | 1.5-1.6 |
+| peak RSS (MB) | 188-193 | 185-187 | 391-397 | 417 |
+
+- **First open at 100k is about 1.4 s faster to the first image and creates
+  no files.** Labels are written on first save; `Ctrl+Shift+M` makes the
+  empty ones on request.
+- **A reopen reads no labels.** The index cache (one sqlite file per dataset
+  under the user cache directory) keeps each images folder's listing with its
+  mtime, and each label's size, mtime and class histogram. Label folders are
+  still listed and stat-ed on every open, because a label rewritten in place
+  doesn't change its folder's mtime; only changed labels are read.
+- **The tree no longer calls back into Python for every row's children.**
+  Profiling the GUI thread during a 100k open showed the tree view calling
+  the model's `flags()` 384k times (each one rebuilding a Qt enum OR),
+  `index()` 192k times (each going through `hasIndex`, which calls Python
+  twice more) and `rowCount()` 384k times. Flags are now built once, image
+  rows carry `ItemNeverHasChildren` and `index()` checks its own bounds.
+- **Class histograms are read after the index is in the GUI.** Reading 60k
+  labels in Python on the loader thread competed for the GIL with the GUI
+  thread working through the queued chunks.
+- **A reload waits for the previous load's cache save.** Reopening the same
+  dataset while the last load was still writing its cache read every label
+  again (the benchmark's reopen hit this).
+- Cost: the uncached in-process `load_dataset` is about 200 ms slower at 100k,
+  because it now stats every label the way the cache needs (the GUI always
+  goes through the cache). The scan holds about 20 MB more at its peak (the
+  label rows it saves).
+
 ### Still open (week 2)
 
-- **Open at 100k: 5 s to the first image**, and the first open writes about
-  40k empty label files (2.1: lazy labels, sqlite index cache).
-- **Class counts on reopen** still read every label once (2.5-3 s of
-  background work at 100k); the sqlite index cache (2.1) will store the
-  histograms.
+- **Index complete on a warm 100k reopen is 2 s** (target 1.5 s). The scan
+  itself takes about 0.55 s; the rest is the GUI thread taking 50 chunks,
+  mostly the tree laying out 100k rows through the Python model. A flat list
+  model or a native one in the 4.1 revamp would remove most of it.
+- **First-open class counts at 100k take 5 s** of background reading (once
+  per dataset per machine; the index and the first image are ready at 1.5 s).
 - **Explorer repaint** costs about 6 ms per navigation step because of QSS
   `::item` styling; a painting delegate in the 4.1 visual revamp should cut it.
 - **Prefetch stops at 80% of the cache budget.** With full-HD frames

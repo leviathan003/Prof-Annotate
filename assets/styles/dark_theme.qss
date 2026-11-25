@@ -172,6 +172,27 @@ QLineEdit {
 }
 QLineEdit:focus { border-color: #00FF88; color: #FFFFFF; }
 
+/* ── Explorer filter bar ── */
+QLineEdit#explorer_filter { padding: 3px 6px; font-size: 11px; }
+QComboBox#explorer_filter_combo {
+    background-color: #0F0F0F;
+    border: 1px solid #2E2E2E;
+    border-radius: 2px;
+    padding: 2px 6px;
+    color: #DCDCDC;
+    font-size: 10px;
+    font-weight: 600;
+}
+QComboBox#explorer_filter_combo:hover,
+QComboBox#explorer_filter_combo:focus { border-color: #00FF88; }
+QComboBox#explorer_filter_combo QAbstractItemView {
+    background-color: #111111;
+    color: #DCDCDC;
+    border: 1px solid #2E2E2E;
+    selection-background-color: #1C2D1C;
+    selection-color: #FFFFFF;
+}
+
 /* ── Editors ── */
 QPlainTextEdit, QTextEdit {
     background-color: #090909;

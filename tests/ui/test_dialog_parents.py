@@ -158,3 +158,48 @@ def test_delete_prompt_is_parented(main_window, open_dataset, make_dataset, monk
     assert canvas._delete_selected() is False  # rejected: nothing removed
     assert [parent for _, parent in seen] == [win]
     assert len(canvas._annotations.instances) == 1
+
+
+def test_a_hidden_active_window_is_not_a_parent(main_window, qtbot, monkeypatch) -> None:
+    """Qt can report a window as active after it was hidden (shown and closed
+    before the activation event arrived). The fallback skips it; this made
+    the tests above fail when an earlier test's quick reopen left its closed
+    progress dialog "active"."""
+    from PySide6.QtWidgets import QApplication
+
+    from profannotate.ui.dialogs import _parent
+
+    stale = DIALOGS["ProfDialog"]("Closed already", parent=main_window)
+    qtbot.addWidget(stale)
+    assert not stale.isVisible()
+
+    class _App:
+        instance = staticmethod(QApplication.instance)
+        topLevelWidgets = staticmethod(QApplication.topLevelWidgets)
+        activeModalWidget = staticmethod(lambda: stale)
+        activeWindow = staticmethod(lambda: stale)
+
+    monkeypatch.setattr(_parent, "QApplication", _App)
+    dlg = DIALOGS["ConfirmDialog"]("Title", "Body")
+    qtbot.addWidget(dlg)
+    assert dlg.parentWidget() is main_window
+
+
+def test_closed_progress_dialogs_are_deleted(
+    main_window, open_dataset, make_dataset, qtbot
+) -> None:
+    import shiboken6
+
+    root = make_dataset(train=2, yaml=BBOX_YAML)
+    made: list = []
+    real = main_window._make_progress_dialog
+
+    def _spy(**kw):
+        made.append(real(**kw))
+        return made[-1]
+
+    main_window._make_progress_dialog = _spy
+    open_dataset(main_window, root)
+    open_dataset(main_window, root)
+    assert len(made) == 2
+    qtbot.waitUntil(lambda: not any(shiboken6.isValid(d) for d in made), timeout=2000)

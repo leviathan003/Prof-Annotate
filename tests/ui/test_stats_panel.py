@@ -3,7 +3,8 @@
 Each class named in data.yaml gets a row with its instance count and the
 number of images containing it; ids the labels use but data.yaml doesn't name
 are flagged. Saves update the counts at once from the index; label files are
-read only for images whose classes are unknown, and only if they have a label.
+read (by the loader, after the last chunk) only for images whose classes the
+index cache doesn't have, and only if they have a label.
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ from pathlib import Path
 import pytest
 
 from profannotate.core.annotation.models import Annotation, BBox
-from profannotate.core.dataset import loader
+from profannotate.core.dataset import index_cache
+
+from ..conftest import age_tree
 
 pytestmark = pytest.mark.gui
 
@@ -28,7 +31,7 @@ def _settled(win, qtbot) -> None:
             getattr(win, "_progress_dlg", None) is None
             and win._dataset_index is not None
             and win._dataset_index.classes_pending == 0
-            and panel._thread is None
+            and not win._loaders
             and not panel._render_timer.isActive()
         ),
         timeout=5000,
@@ -73,10 +76,8 @@ def test_save_updates_counts_without_a_rescan(
     win = main_window
     open_dataset(win, ds)
     _settled(win, qtbot)
-    from profannotate.ui.widgets import stats_panel
-
     reads: list[str] = []
-    monkeypatch.setattr(stats_panel, "read_label_classes", lambda p: reads.append(p) or ())
+    monkeypatch.setattr(index_cache, "read_label_classes", lambda p: reads.append(p) or ())
 
     canvas = win._canvas
     assert Path(canvas.image_path).name == "img_000.jpg"
@@ -86,17 +87,15 @@ def test_save_updates_counts_without_a_rescan(
     win._navigate_next()  # autosaves img_000: 0,0,1 + 2
 
     assert _value(win, "2 bike") == "1  ·  1 img", "updated at once"
-    assert win._stats_panel._thread is None and reads == [], "no label was re-read"
+    assert not win._loaders and reads == [], "no label was re-read"
 
 
 def test_unlabelled_images_are_never_opened(
     main_window, open_dataset, ds, qtbot, monkeypatch
 ) -> None:
-    from profannotate.ui.widgets import stats_panel
-
     reads: list[str] = []
-    real = stats_panel.read_label_classes
-    monkeypatch.setattr(stats_panel, "read_label_classes", lambda p: reads.append(p) or real(p))
+    real = index_cache.read_label_classes
+    monkeypatch.setattr(index_cache, "read_label_classes", lambda p: reads.append(p) or real(p))
     win = main_window
     open_dataset(win, ds)
     _settled(win, qtbot)
@@ -139,10 +138,11 @@ def test_counts_do_not_bleed_across_datasets(
 def test_counts_follow_a_streaming_open(
     main_window, open_dataset, make_dataset, qtbot, monkeypatch
 ) -> None:
-    """Chunks keep arriving while the first scan runs; entries streamed in
-    meanwhile are read by a follow-up scan."""
-    real = loader.iter_entry_chunks
-    monkeypatch.setattr(loader, "iter_entry_chunks", lambda root, chunk_size=2: real(root, 2))
+    """The dataset arrives in several chunks; every labelled image's classes
+    are read once the last one is in."""
+    from profannotate.ui.main_window import _DatasetIndexLoader
+
+    monkeypatch.setattr(_DatasetIndexLoader, "chunk_size", 2)
     labels = {f"train/img_{i:03d}": f"{i % 2} {BOX}\n" for i in range(9)}
     root = make_dataset(train=9, yaml={"names": ["a", "b"], "kpt_shape": [0, 3]}, labels=labels)
     win = main_window
@@ -150,3 +150,92 @@ def test_counts_follow_a_streaming_open(
     _settled(win, qtbot)
     assert win._dataset_index.class_counts() == {0: (5, 5), 1: (4, 4)}
     assert _value(win, "0 a") == "5  ·  5 img"
+
+
+def test_reopen_reads_no_labels(main_window, open_dataset, ds, qtbot, monkeypatch) -> None:
+    """The index cache holds every label's histogram: a reopen has the full
+    class counts without reading a single label."""
+    age_tree(ds)
+    win = main_window
+    open_dataset(win, ds)
+    _settled(win, qtbot)
+    reads: list[str] = []
+    real = index_cache.read_label_classes
+    monkeypatch.setattr(index_cache, "read_label_classes", lambda p: reads.append(p) or real(p))
+    first = win._dataset_index
+    open_dataset(win, ds)
+    _settled(win, qtbot)
+    assert win._dataset_index is not first, "a fresh load"
+    assert reads == []
+    assert _value(win, "0 person") == "3  ·  2 img"
+    assert _value(win, "7 (not in data.yaml)") == "1  ·  1 img"
+
+
+def _start_paced_loader(make_dataset):
+    import threading
+
+    from profannotate.ui.main_window import _DatasetIndexLoader
+
+    root = make_dataset(train=2, yaml=YAML, labels={"train/img_000": f"0 {BOX}\n"})
+    worker = _DatasetIndexLoader(root, gen=1)
+    worker.pace_classes()
+    events: list[str] = []
+    worker.index_complete.connect(lambda gen: events.append("complete"))
+    worker.classes_ready.connect(lambda gen, batch: events.append("classes"))
+    worker.finished.connect(lambda gen: events.append("finished"))
+    thread = threading.Thread(target=worker.run, daemon=True)
+    thread.start()
+    return worker, thread, events
+
+
+def test_class_reads_wait_until_the_gui_has_the_index(qapp, make_dataset, qtbot) -> None:
+    """Reading labels in Python competes for the GIL with the GUI thread still
+    working through queued chunks, so the loader waits for index_taken()."""
+    worker, thread, events = _start_paced_loader(make_dataset)
+    qtbot.waitUntil(lambda: "complete" in events, timeout=5000)
+    qtbot.wait(150)
+    assert events == ["complete"], "no class reads before the GUI has the index"
+    worker.index_taken()
+    thread.join(5)
+    # Emitted from a plain thread, so queued to the GUI thread.
+    qtbot.waitUntil(lambda: events[-1] == "finished", timeout=2000)
+    assert events == ["complete", "classes", "finished"]
+
+
+def test_a_stopped_loader_does_not_wait_for_the_gui(qapp, make_dataset, qtbot) -> None:
+    worker, thread, events = _start_paced_loader(make_dataset)
+    qtbot.waitUntil(lambda: "complete" in events, timeout=5000)
+    worker._stop = True
+    thread.join(2)
+    assert not thread.is_alive()
+    qtbot.waitUntil(lambda: events[-1] == "finished", timeout=2000)
+    assert events == ["complete", "finished"]
+
+
+def test_a_reload_waits_for_the_previous_cache_save(
+    main_window, open_dataset, ds, qtbot, monkeypatch
+) -> None:
+    """Reopening the same dataset (e.g. after a bulk keypoint edit) while the
+    previous load is still writing its index cache: the new load scans after
+    that write, so it reads no labels."""
+    import time
+
+    age_tree(ds)
+    real_save = index_cache.DatasetScan.save
+
+    def _slow_save(self) -> None:
+        time.sleep(0.4)
+        real_save(self)
+
+    monkeypatch.setattr(index_cache.DatasetScan, "save", _slow_save)
+    win = main_window
+    open_dataset(win, ds)
+    qtbot.waitUntil(lambda: win._dataset_index.classes_pending == 0, timeout=5000)
+    assert win._loaders, "the first load is still saving"
+    reads: list[str] = []
+    real = index_cache.read_label_classes
+    monkeypatch.setattr(index_cache, "read_label_classes", lambda p: reads.append(p) or real(p))
+    open_dataset(win, ds)
+    _settled(win, qtbot)
+    assert reads == []
+    assert _value(win, "0 person") == "3  ·  2 img"

@@ -1,7 +1,8 @@
 """materialize_empty_labels — ported from the old scripts/_verify_labels.py.
 
-Note: plan step 2.1 makes label creation lazy; these tests then move to the
-explicit "materialize for training" action and keep guarding its semantics.
+Since plan step 2.1 opening a dataset no longer calls it (labels are written
+on first save); it backs the explicit "Create Empty Label Files" action
+(tests/ui/test_lazy_labels.py) and the bulk auto-annotate run.
 """
 
 from __future__ import annotations

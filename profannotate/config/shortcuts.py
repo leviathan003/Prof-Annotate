@@ -46,6 +46,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("Save Annotation", "Ctrl+S"),
             ("Undo", "Ctrl+Z"),
             ("Bulk Keypoint Removal", "Ctrl+Del"),
+            ("Create Empty Label Files (for training)", "Ctrl+Shift+M"),
         ],
     ),
     (
@@ -65,6 +66,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("Next Image", "D  /  →"),
             ("Previous Image", "A  /  ←"),
+            ("Filter Images in Explorer", "Ctrl+P"),
             ("Pan Canvas", "Middle Mouse"),
             ("Zoom Canvas", "Scroll Wheel"),
         ],

@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -129,6 +130,17 @@ def make_dataset(tmp_path: Path) -> DatasetFactory:
         return root
 
     return _make
+
+
+def age_tree(root: Path, seconds: float = 60.0) -> None:
+    """Set the mtime of every file and folder under `root` (and `root`)
+    `seconds` into the past. The index cache never trusts anything modified
+    within 2 s of being looked at, which is everything a test just wrote."""
+    t = time.time() - seconds
+    for dirpath, _dirs, files in os.walk(root, topdown=False):
+        for name in files:
+            os.utime(os.path.join(dirpath, name), (t, t))
+        os.utime(dirpath, (t, t))
 
 
 @pytest.fixture

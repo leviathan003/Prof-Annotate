@@ -18,14 +18,20 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
 
 def dialog_parent(parent: Optional[QWidget]) -> Optional[QWidget]:
     """`parent` if given; else the open modal dialog, the active window, or
-    the visible main window, in that order (None only when there is none)."""
+    the visible main window, in that order (None only when there is none).
+
+    A hidden window is never chosen. Qt can still report one as active: a
+    progress dialog shown and closed again before the platform's activation
+    event arrived (a warm reopen of a small dataset takes well under a
+    second) stays `activeWindow()` after it is hidden, and a dialog parented
+    to it would have a hidden transient parent."""
     if parent is not None:
         return parent
     if QApplication.instance() is None:
         return None
-    found = QApplication.activeModalWidget() or QApplication.activeWindow()
-    if found is not None:
-        return found
+    for found in (QApplication.activeModalWidget(), QApplication.activeWindow()):
+        if found is not None and found.isVisible():
+            return found
     for w in QApplication.topLevelWidgets():
         if isinstance(w, QMainWindow) and w.isVisible():
             return w

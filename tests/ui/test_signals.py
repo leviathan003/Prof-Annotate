@@ -38,23 +38,26 @@ def test_no_signal_dict_declarations() -> None:
     assert _dict_signals() == [], "use Signal(object) to pass a dict unchanged"
 
 
-def test_class_counts_reach_the_stats_panel(qapp, make_dataset) -> None:
-    from profannotate.core.dataset.loader import load_dataset
-    from profannotate.ui.widgets.stats_panel import _ClassScanWorker
+def test_class_batches_survive_the_loader_signal(qapp, make_dataset) -> None:
+    """The loader sends the histograms the index cache lacked as a list of
+    (entry, histogram) through Signal(int, object)."""
+    from profannotate.ui.main_window import _DatasetIndexLoader
 
     root = make_dataset(
-        train=2,
+        train=3,
         labels={
             "train/img_000": "0 .5 .5 .1 .1\n2 .5 .5 .1 .1\n",
             "train/img_001": "0 .5 .5 .1 .1\n",
         },
     )
-    entries = load_dataset(root).entries
-    worker = _ClassScanWorker(entries)
+    worker = _DatasetIndexLoader(root, gen=7)
+    chunks: list = []
     got: list = []
-    worker.batch_ready.connect(got.append)
+    worker.chunk_ready.connect(lambda gen, chunk: chunks.extend(chunk))
+    worker.classes_ready.connect(lambda gen, batch: got.append((gen, batch)))
     worker.run()
-    assert got == [[(entries[0], ((0, 1), (2, 1))), (entries[1], ((0, 1),))]]
+    assert got == [(7, [(chunks[0], ((0, 1), (2, 1))), (chunks[1], ((0, 1),))])]
+    assert chunks[2].classes == (), "an unlabelled image is never read"
 
 
 def test_bulk_kpt_edit_undo_payload_survives(qapp, make_dataset) -> None:

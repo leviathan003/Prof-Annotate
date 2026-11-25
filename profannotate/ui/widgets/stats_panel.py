@@ -6,17 +6,18 @@ Every number comes from the DatasetIndex's running counters, so a render is
 cheap and happens on every `set_index` / `refresh` call (main_window fires
 them on load, per streamed chunk and on every save).
 
-The per-class counts need each label's class histogram. A save hands the
-index the new histogram directly. Histograms the index doesn't know yet (a
-fresh open) are read once on a background thread, only for images that have
-a label file, and fed into the index in batches.
+The per-class counts come from each image's class histogram in the index.
+The index cache supplies the histograms of unchanged labels, the loader
+reads the rest once in the background (never for images without a label),
+and a save hands the index the new histogram directly, so the panel itself
+never reads a label file.
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -26,40 +27,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from profannotate.core.dataset.loader import (
-    NO_CLASSES,
-    DatasetIndex,
-    ImageEntry,
-    read_label_classes,
-)
+from profannotate.core.dataset.loader import DatasetIndex
 
-_SCAN_BATCH = 500  # histograms per batch_ready emission
-_RENDER_DELAY_MS = 200  # coalesces renders while scan batches arrive
-
-
-class _ClassScanWorker(QObject):
-    """Reads the class histogram of each queued entry's label file."""
-
-    batch_ready = Signal(object)  # list[tuple[ImageEntry, ClassHist]]
-    finished = Signal()
-
-    def __init__(self, jobs: list[ImageEntry]) -> None:
-        super().__init__()
-        self._jobs = jobs
-        self._stop = False  # set from the GUI thread
-
-    def run(self) -> None:
-        batch: list = []
-        for e in self._jobs:
-            if self._stop:
-                break
-            batch.append((e, read_label_classes(e.label_path)))
-            if len(batch) >= _SCAN_BATCH:
-                self.batch_ready.emit(batch)
-                batch = []
-        if batch and not self._stop:
-            self.batch_ready.emit(batch)
-        self.finished.emit()
+_RENDER_DELAY_MS = 200  # coalesces renders while class batches arrive
 
 
 class StatsPanel(QFrame):
@@ -67,11 +37,6 @@ class StatsPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("stats_panel")
         self._index: Optional[DatasetIndex] = None
-        # Entries before this position have been queued for (or given) a
-        # histogram. Entries are only ever appended, so new ones start here.
-        self._scan_cursor = 0
-        self._thread: Optional[QThread] = None
-        self._worker: Optional[_ClassScanWorker] = None
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(_RENDER_DELAY_MS)
@@ -105,91 +70,30 @@ class StatsPanel(QFrame):
 
     def set_index(self, index: Optional[DatasetIndex]) -> None:
         """Show `index` (a new one, or the same one after it changed)."""
-        if index is not self._index:
-            self._cancel_scan()
-            self._index = index
-            self._scan_cursor = 0
+        self._index = index
         if index is None:
             return
         self.refresh()
 
     def refresh(self) -> None:
-        """Re-render from the index's counters and read any histograms it
-        still lacks."""
+        """Re-render from the index's counters now."""
         self._render_timer.stop()
         if self._index is None:
             return
-        self._start_class_scan()
         self._render(self._index)
+
+    def refresh_soon(self) -> None:
+        """Re-render shortly; calls in quick succession render once."""
+        if not self._render_timer.isActive():
+            self._render_timer.start()
 
     def clear(self) -> None:
         self._render_timer.stop()
-        self._cancel_scan()
         self._index = None
         self._clear_rows()
 
     def shutdown(self) -> None:
-        """Stop the scan and wait out its thread — a QThread wrapper GC'd
-        while its thread runs hard-aborts the process."""
         self._render_timer.stop()
-        self._cancel_scan()
-        thread = self._thread
-        if thread is None:
-            return
-        try:
-            thread.quit()
-            thread.wait(3000)
-        except RuntimeError:
-            pass  # already deleted via deleteLater
-
-    # ── Class scan ────────────────────────────────────────────────────────────
-
-    def _start_class_scan(self) -> None:
-        idx = self._index
-        if idx is None or self._thread is not None:
-            return  # a running scan re-checks when it finishes
-        entries = idx.entries
-        if self._scan_cursor >= len(entries):
-            return
-        jobs: list[ImageEntry] = []
-        no_label: list = []
-        for e in entries[self._scan_cursor :]:
-            if e.classes is None:
-                if e.has_label:
-                    jobs.append(e)
-                else:
-                    no_label.append((e, NO_CLASSES))
-        self._scan_cursor = len(entries)
-        if no_label:
-            idx.fill_classes(no_label)
-        if not jobs:
-            return
-
-        thread = self._thread = QThread()
-        worker = self._worker = _ClassScanWorker(jobs)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.batch_ready.connect(self._on_scan_batch)
-        worker.finished.connect(thread.quit)
-        thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(self._on_scan_finished)
-        thread.start()
-
-    def _cancel_scan(self) -> None:
-        if self._worker is not None:
-            self._worker._stop = True
-
-    def _on_scan_batch(self, batch: list) -> None:
-        # A batch from a cancelled scan of another index is ignored by
-        # fill_classes (its entries are not in this index).
-        if self._index is not None and self._index.fill_classes(batch):
-            if not self._render_timer.isActive():
-                self._render_timer.start()
-
-    def _on_scan_finished(self) -> None:
-        self._thread = None
-        self._worker = None
-        self.refresh()  # entries streamed in meanwhile, or a new index
 
     # ── Rendering ─────────────────────────────────────────────────────────────
 

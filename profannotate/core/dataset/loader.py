@@ -3,9 +3,11 @@ profannotate/core/dataset/loader.py
 Loads a validated YOLO11 dataset root into memory-efficient structures.
 Uses lazy per-image loading — only metadata indexed at open time.
 
-Hot-path performance: `load_dataset` pre-scans the labels directory once
-into a stem-set instead of doing per-image `exists() + stat()`. On a
-10k-image dataset this drops indexing from 20k+ syscalls to ~2.
+Structured datasets are read by `index_cache.DatasetScan`: one scandir per
+folder instead of per-image `exists() + stat()` calls, and with the index
+cache an unchanged images folder is not listed again and unchanged labels
+are not re-read. Flat datasets pre-scan each labels directory once into a
+stem set.
 """
 
 from __future__ import annotations
@@ -14,16 +16,14 @@ import logging
 import operator
 import os
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from profannotate.config.constants import (
     DATA_YAML_FILENAME,
     YOLO_IMAGE_EXTS,
-    YOLO_IMAGES_SUBDIR,
     YOLO_LABEL_EXT,
-    YOLO_LABELS_SUBDIR,
     YOLO_TRAIN_DIR,
     YOLO_VAL_DIR,
 )
@@ -101,7 +101,12 @@ _HISTS: dict[ClassHist, ClassHist] = {NO_CLASSES: NO_CLASSES}
 
 
 def class_histogram(class_ids: Iterable[int]) -> ClassHist:
-    hist = tuple(sorted(Counter(class_ids).items()))
+    return histogram_from_pairs(Counter(class_ids).items())
+
+
+def histogram_from_pairs(pairs: Iterable[tuple[int, int]]) -> ClassHist:
+    """The shared histogram for `(class_id, count)` pairs, in any order."""
+    hist = tuple(sorted(pairs))
     return _HISTS.setdefault(hist, hist)
 
 
@@ -121,6 +126,29 @@ def read_label_classes(label_path: str) -> ClassHist:
     except OSError:
         return NO_CLASSES
     return class_histogram(ids)
+
+
+def iter_class_batches(
+    entries: Iterable[ImageEntry],
+    batch_size: int = 500,
+    stop: Callable[[], bool] | None = None,
+) -> Iterator[list[tuple[ImageEntry, ClassHist]]]:
+    """Read the histogram of every entry whose classes are unknown, in
+    batches for `DatasetIndex.fill_classes`. Entries are only read, never
+    changed, so a worker thread may run this over entries the GUI owns.
+    Stops early when `stop()` turns true."""
+    batch: list[tuple[ImageEntry, ClassHist]] = []
+    for e in entries:
+        if e.classes is not None:
+            continue
+        if stop is not None and stop():
+            return
+        batch.append((e, read_label_classes(e.label_path) if e.has_label else NO_CLASSES))
+        if len(batch) >= batch_size:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
 
 
 @dataclass(eq=False, slots=True)
@@ -483,12 +511,14 @@ def flat_entries(root: str | Path) -> list[ImageEntry]:
             stems = stem_cache.get(lbl_dir)
             if stems is None:
                 stems = stem_cache[lbl_dir] = _build_label_stem_set(lbl_dir)
+            labelled = fn[:dot] in stems
             found.append(
                 ImageEntry(
                     image_path=img_path,
                     label_path=str(lbl_path),
                     split=YOLO_TRAIN_DIR,
-                    has_label=fn[:dot] in stems,
+                    has_label=labelled,
+                    classes=None if labelled else NO_CLASSES,
                 )
             )
     found.sort(key=operator.attrgetter("image_path"))
@@ -503,49 +533,22 @@ def load_flat_dataset(root: Path) -> DatasetIndex:
     return index
 
 
-def _iter_split(root: Path, split: str) -> Iterator[ImageEntry]:
-    """Entries of one split of a structured dataset, in name order."""
-    img_dir = root / YOLO_IMAGES_SUBDIR / split
-    if not img_dir.is_dir():
-        return
-    lbl_dir = root / YOLO_LABELS_SUBDIR / split
-    # One pass over labels gives O(1) per-image lookups below.
-    label_stems = _build_label_stem_set(lbl_dir)
-    # String concat, not Path arithmetic: 2 Path objects per entry was the
-    # dominant indexing allocation at 100k images.
-    lbl_prefix = str(lbl_dir) + os.sep
-    for entry in _scan_images(img_dir):
-        name = entry.name
-        stem = name[: name.rfind(".")]
-        yield ImageEntry(
-            image_path=entry.path,
-            label_path=lbl_prefix + stem + YOLO_LABEL_EXT,
-            split=split,
-            has_label=stem in label_stems,
-        )
-
-
 def iter_entry_chunks(root: str | Path, chunk_size: int = 2000) -> Iterator[list[ImageEntry]]:
     """A structured dataset's entries (train, then val) in fresh lists of up
-    to `chunk_size`. The entries belong to no index yet, so a worker thread
-    can produce them while the GUI thread extends its own index."""
-    root = Path(root).resolve()
-    chunk: list[ImageEntry] = []
-    for split in (YOLO_TRAIN_DIR, YOLO_VAL_DIR):
-        for entry in _iter_split(root, split):
-            chunk.append(entry)
-            if len(chunk) >= chunk_size:
-                yield chunk
-                chunk = []
-    if chunk:
-        yield chunk
+    to `chunk_size`, read from disk without the index cache. The entries
+    belong to no index yet, so a worker thread can produce them while the GUI
+    thread extends its own index. Unlabelled entries have NO_CLASSES; the
+    classes of labelled ones are unknown (None)."""
+    from profannotate.core.dataset.index_cache import DatasetScan
+
+    return DatasetScan(root, use_cache=False).chunks(chunk_size)
 
 
 def load_dataset(root: str | Path) -> DatasetIndex:
     index = new_index(root)
     index.apply_config(read_dataset_config(index.root))
-    for split in (YOLO_TRAIN_DIR, YOLO_VAL_DIR):
-        index.extend(_iter_split(index.root, split))
+    for chunk in iter_entry_chunks(index.root):
+        index.extend(chunk)
     logger.info("Indexed %d images in %s", index.total, index.root)
     return index
 
