@@ -70,3 +70,18 @@ Both builds are CPU-only and need no GPU, drivers or installation.
 After complete setup the user will be greeted by the following splashscreen on starting the application.
 
 ![App Screenshot](./images/splashscreen.png)
+
+## Where Prof Annotate keeps its files
+
+| What | Linux | Windows |
+|---|---|---|
+| Settings (`settings.ini`, window layout) | `~/.config/profannotate/` | `%APPDATA%\ProfAnnotate\` |
+| Crash-recovery sessions, logs | `~/.local/state/profannotate/` | `%LOCALAPPDATA%\ProfAnnotate\state\` |
+| Index cache (always safe to delete) | `~/.cache/profannotate/` | `%LOCALAPPDATA%\ProfAnnotate\cache\` |
+
+The `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` variables move the Linux locations as usual. Versions before 2.0 kept everything in `~/.profannotate`; the first start of 2.0 brings the preferences, the window layout and any unsaved sessions over, and leaves the old folder in place.
+
+## Application menu and icon (Linux)
+
+The portable Linux binary adds itself to the application menu on its first run: it writes `~/.local/share/applications/io.github.leviathan003.ProfAnnotate.desktop` and the app icon under `~/.local/share/icons/hicolor/`. If the binary is moved, the entry is updated the next time it starts. Wayland compositors (Hyprland, KDE, GNOME) take the window's icon from this entry, since Wayland has no per-window icon. Settings > Integration turns this off, removes the entry, or adds it for a copy run from source.
+

@@ -26,7 +26,7 @@ again, so every run starts from the same state.
 | stats label rescan | up to 1.5: the stats panel's full label re-read, which a debounce timer fired 5 s after the open (and after every burst of saves) |
 | class counts | from 2.1: time from the start of the open until the per-class counts are complete. Only labels whose classes are unknown are read, once; saves never trigger a re-read |
 | nav | one arrow-key step (`next`, `prev`) or explorer click (`select`), with image loading and prefetch stubbed out, at four positions in the dataset. A cost that grows with position is an O(N) scan |
-| prefetch | real canvas. Hit: step to an image that is already decoded. Next-not-ready: the step waited 3 s and the image was still not prefetched. Jump: open an image far from the current one. Window fill: time until the ±10 neighbours are decoded |
+| prefetch | real canvas. Hit: step to an image that is already decoded. Next-not-ready: the step waited 3 s and the image was still not prefetched. Jump: open an image far from the current one. Window fill: time until the neighbours the app planned are decoded (±10 before 2.2; since 2.2 the prefetcher's own window, 12 by default) |
 | memory | RSS after open and at the end, peak RSS, decoded-image cache use / budget |
 
 Targets (plan 2.2, at 100k): warm open < 1.5 s, cold index < 10 s, nav-step
@@ -162,7 +162,75 @@ this change twice; ranges are the spread over the runs.
   goes through the cache). The scan holds about 20 MB more at its peak (the
   label rows it saves).
 
-### Still open (week 2)
+### Steps 2.2-2.4 (prefetcher, controllers, settings): what changed
+
+Same machine, 64x48 datasets on tmpfs, two runs of this change. "Before" is
+step 2.1 (`20601d5`, its own ranges from the table above); full-HD rows are
+2,000 1920x1080 images, before from the 1.5 table.
+
+| | 10k before | 10k after | 100k before | 100k after | 2k HD before | 2k HD after |
+|---|---:|---:|---:|---:|---:|---:|
+| open: first image (ms) | 797-809 | 212 / 222 | 1,468-1,475 | 715 / 726 | 506 | 522 |
+| open: index complete (ms) | 352-366 | 365 / 383 | 1,536-1,562 | 1,220 / 1,223 | 319 | 457 |
+| reopen: first image (ms) | 127-144 | 100 / 102 | 889-913 | 668 / 721 | 40 | 82 |
+| reopen: index complete (ms) | 152-173 | 159 / 170 | 1,986-2,006 | 1,463 / 1,361 | 45 | 88 |
+| nav next, train end (ms) | 0.33 | 0.22 / 0.17 | 0.14-0.20 | 0.22 / 0.14 | 0.02 | 0.20 |
+| prefetch hit display (ms) | 1.6-1.9 | 1.80 / 1.81 | 1.5-1.6 | 2.29 / 1.58 | – | 3.65 |
+| prefetch hit rate | 1.00 | 1.00 | 1.00 | 1.00 | 0.00 | 1.00 |
+| jump (miss) display (ms) | – | 18.2 / 17.7 | – | 19.6 / 15.9 | 21.3 | 37.2 |
+| window fill (ms, completed) | – | 23 (8/8) | – | 25 (8/8) | 236 (1/8) | 139 (8/8) |
+| peak RSS (MB) | 185-187 | 183 / 180 | 417 | 415 / 415 | 514 | 558 |
+| decoded cache used / budget (MB) | 2 / 256 | 2 / 256 | 2 / 256 | 2 / 256 | 255 / 256 | 253 / 256 |
+
+Targets at 100k: warm open (reopen to index complete) 1.36-1.46 s < 1.5 s;
+cold index 1.2 s < 10 s; nav-step bookkeeping 0.14-0.22 ms < 5 ms; display on
+a prefetch hit 1.6-2.3 ms < 50 ms; decoded frames stay within the budget
+(full HD: 253 of 256 MB).
+
+- **Prefetch works with large images.** The old cache stopped prefetching at
+  80% of its budget, so with full-HD frames it never prefetched again after
+  about 33 images (hit rate 0). The ImagePrefetcher evicts frames outside the
+  window first, then the window's farthest neighbour, and shrinks the window
+  to what the budget holds at the running average frame size.
+- **One priority queue, cancelled on every move.** The foreground image is
+  decoded first, then neighbours nearest first, travel side first; moving
+  drops queued work that left the window. The queue is our own:
+  `QThreadPool.tryTake` hands a cancelled runnable back to PySide, which
+  never frees it (measured on PySide 6.12: every taken runnable stayed alive).
+- **The window leans toward travel** (12 neighbours: 9 ahead, 3 behind;
+  6 and 6 after a jump), set in Settings > Performance.
+- **Decode and label parsing moved off the GUI thread.** Workers produce a
+  QImage in the native 32-bit format (QPixmap.fromImage then copies without
+  converting) and the parsed label, which carries the label file's size and
+  mtime so a label written since is read again. The bench's 64x48 frames are
+  too small to show the saving; the HD hit display stays at 3.7 ms.
+- **The first image of a load shows sooner.** The loader waits after its
+  first chunk until the GUI thread has shown it: that handler ran 5-10x slower
+  while the loader held the GIL scanning (255 ms against 23 ms on a warm 100k
+  reopen). Interleaved A/B over four reopens each: median first image 400-440
+  ms with the wait, 590-635 ms without; index complete within noise.
+- **Fewer, larger chunks after the first.** Scan steps are merged and handed
+  over at most every 80 ms (5 chunks at 100k instead of 50). Each chunk cost
+  the GUI thread a model insert and, under the expanded split, a tree
+  relayout over every row so far.
+- HD jump display rose from 21 to 37 ms: frames are decoded to 32-bit (8.3 MB
+  instead of 6.2 MB per full-HD frame) and two workers decode at once. Still
+  well under the 50 ms display target.
+
+### Still open
+
+- **First-open class counts at 100k take 4.6-5.1 s** of background reading
+  (once per dataset per machine; the index and the first image are ready long
+  before).
+- **The tree still lays out every row through the Python model** (about
+  0.3 s per pass at 100k, a few passes per open). A flat list model or a
+  native one in the 4.1 revamp would remove it.
+- **Explorer repaint** costs about 6 ms per navigation step because of QSS
+  `::item` styling; a painting delegate in the 4.1 visual revamp should cut it.
+
+<details><summary>Notes from step 2.1 (kept for reference)</summary>
+
+
 
 - **Index complete on a warm 100k reopen is 2 s** (target 1.5 s). The scan
   itself takes about 0.55 s; the rest is the GUI thread taking 50 chunks,
@@ -176,3 +244,5 @@ this change twice; ranges are the spread over the runs.
   (6.2 MB decoded) the cache passes 80% after about 33 images and prefetch
   never runs again: hit rate 0 and 1 of 8 window fills (2.2: window-aware
   eviction).
+
+</details>

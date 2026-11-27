@@ -86,15 +86,22 @@ jobs:
           export HOME="$PWD/_smoke_home"
           mkdir -p "$HOME"
           # GUI app runs an event loop; let it start then kill it with timeout.
-          # stdout is not a TTY here, so the app writes ~/.profannotate/launch.log.
+          # stdout is not a TTY here, so the app writes launch.log in its state dir.
           timeout 45 "./$APP" || true
-          LOG="$HOME/.profannotate/launch.log"
+          LOG="${XDG_STATE_HOME:-$HOME/.local/state}/profannotate/launch.log"
           echo "----- launch.log -----"; cat "$LOG" 2>/dev/null || echo "(no launch log produced)"
           if [ -f "$LOG" ] && grep -qiE "Traceback|ModuleNotFoundError|ImportError|cannot open shared object|symbol lookup error|core dumped" "$LOG"; then
             echo "::error::Smoke test failed — fatal error in launch log"
             exit 1
           fi
-          echo "Smoke test OK: binary started cleanly"
+          # First run of the binary adds its menu entry and icon (desktop integration).
+          DESKTOP="${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.leviathan003.ProfAnnotate.desktop"
+          if [ ! -f "$DESKTOP" ]; then
+            echo "::error::Smoke test failed — no desktop entry at $DESKTOP"
+            exit 1
+          fi
+          grep -q "^Exec=.*$APP" "$DESKTOP" || { echo "::error::desktop entry Exec does not point at the binary"; cat "$DESKTOP"; exit 1; }
+          echo "Smoke test OK: binary started cleanly and integrated itself"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

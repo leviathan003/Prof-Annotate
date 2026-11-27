@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -273,19 +273,16 @@ class KptBulkEditDialog(QDialog):
 
         self._run_btn.setEnabled(False)
         self._status.setText("Working...")
-        self._thread = QThread()
+        from profannotate.ui.workers import start_worker
+
         self._worker = _BulkKptWorker(self._root, indices, self._active_kpt_names)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
         self._worker.log.connect(self._status.setText)
         self._worker.finished.connect(self._on_done)
-        self._worker.failed.connect(
-            lambda e: self._status.setText(f"Something went wrong, Annotator: {e}")
-        )
-        self._worker.finished.connect(self._thread.quit)
-        self._worker.failed.connect(self._thread.quit)
-        self._thread.finished.connect(self._thread.deleteLater)
-        self._thread.start()
+        self._worker.failed.connect(self._on_failed)
+        self._thread = start_worker(self._worker, quit_on=("finished", "failed"))
+
+    def _on_failed(self, error: str) -> None:
+        self._status.setText(f"Something went wrong, Annotator: {error}")
 
     def _on_done(self, originals: dict) -> None:
         self.dataset_updated.emit(originals)

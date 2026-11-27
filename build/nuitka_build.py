@@ -87,13 +87,20 @@ def _conda_without_static_libpython() -> bool:
     """Nuitka wants a static libpython on conda (`conda install libpython-static`).
     Detect when it's missing so local conda builds still work (the manylinux /
     CI builds are not conda and are unaffected)."""
-    if IS_WINDOWS or not (Path(sys.prefix) / "conda-meta").is_dir():
+    # base_prefix: a venv made from a conda Python is still a conda Python.
+    base = Path(sys.base_prefix)
+    if IS_WINDOWS or not (base / "conda-meta").is_dir():
         return False
     import sysconfig
 
-    libdir = Path(sysconfig.get_config_var("LIBDIR") or Path(sys.prefix) / "lib")
+    libdir = Path(sysconfig.get_config_var("LIBDIR") or base / "lib")
     ver = f"{sys.version_info.major}.{sys.version_info.minor}"
     return not any(libdir.glob(f"libpython{ver}*.a"))
+
+
+def desktop_template() -> Path:
+    """The .desktop template the binary installs on its first run (Linux)."""
+    return ROOT / "packaging" / "linux" / f"{read_constant('APP_ID')}.desktop"
 
 
 def output_name() -> str:
@@ -142,11 +149,11 @@ def nuitka_args(icons: dict[str, Path], out_name: str) -> list[str]:
         "--include-package=git",
         "--include-package=gitdb",
         "--include-package=smmap",
+        # assets/ carries the icon PNGs the window and the Linux first-run
+        # desktop integration use at runtime (assets/icons).
         f"--include-data-dir={ROOT / 'assets'}=assets",
         f"--include-data-dir={ROOT / 'models'}=models",
-        # Icons travel inside the binary too: the window icon and Linux
-        # first-run desktop integration read them from here at runtime.
-        f"--include-data-dir={ICON_DIR}=icons",
+        f"--include-data-files={desktop_template()}=packaging/linux/{desktop_template().name}",
         "--nofollow-import-to=tkinter",
         "--nofollow-import-to=matplotlib",
         "--nofollow-import-to=scipy",

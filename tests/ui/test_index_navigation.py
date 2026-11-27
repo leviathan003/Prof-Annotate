@@ -26,21 +26,21 @@ def test_navigation_never_scans(main_window, open_dataset, make_dataset, monkeyp
         raise AssertionError("navigation compared entries (a linear scan)")
 
     monkeypatch.setattr(ImageEntry, "__eq__", _no_scan)
-    idx = win._dataset_index
+    idx = win.dataset.index
     train, val = idx.train_entries, idx.val_entries
 
     for expected in train[1:] + train[:1]:  # forward, wrapping within train
-        win._navigate_next()
-        assert win._current_entry is expected
-    win._navigate_prev()
-    assert win._current_entry is train[-1]
+        win.nav.next()
+        assert win.nav.current_entry is expected
+    win.nav.prev()
+    assert win.nav.current_entry is train[-1]
 
-    win._on_entry_selected(val[2])  # explorer click
-    assert win._current_entry is val[2]
-    win._navigate_next()
-    assert win._current_entry is val[0], "wraps within val, never back into train"
-    win._navigate_prev()
-    assert win._current_entry is val[2]
+    win.nav.select_entry(val[2])  # explorer click
+    assert win.nav.current_entry is val[2]
+    win.nav.next()
+    assert win.nav.current_entry is val[0], "wraps within val, never back into train"
+    win.nav.prev()
+    assert win.nav.current_entry is val[2]
 
 
 def test_explorer_click_on_entry_from_older_index(main_window, open_dataset, make_dataset) -> None:
@@ -49,25 +49,25 @@ def test_explorer_click_on_entry_from_older_index(main_window, open_dataset, mak
     root = make_dataset(train=3, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    current = win._dataset_index.entries[2]
+    current = win.dataset.index.entries[2]
     stale = ImageEntry(current.image_path, current.label_path, current.split)
-    win._on_entry_selected(stale)
-    assert win._current_entry is current
+    win.nav.select_entry(stale)
+    assert win.nav.current_entry is current
 
 
 def test_mark_saved_updates_index_counts(main_window, open_dataset, make_dataset) -> None:
     root = make_dataset(train=3, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    idx = win._dataset_index
+    idx = win.dataset.index
     before = idx.annotated_count
     path = idx.entries[1].image_path
 
-    win._file_explorer.mark_saved(path, has_label=True)
+    win.file_explorer.mark_saved(path, has_label=True)
     assert idx.entries[1].has_label is True
     assert idx.annotated_count == before + 1
 
-    win._file_explorer.mark_saved(path, has_label=False)
+    win.file_explorer.mark_saved(path, has_label=False)
     assert idx.annotated_count == before
 
 

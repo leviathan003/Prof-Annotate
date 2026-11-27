@@ -172,6 +172,34 @@ QLineEdit {
 }
 QLineEdit:focus { border-color: #00FF88; color: #FFFFFF; }
 
+/* ── Settings dialog ── */
+QSpinBox, QDoubleSpinBox {
+    background-color: #0F0F0F;
+    border: 1px solid #2E2E2E;
+    border-radius: 2px;
+    padding: 3px 6px;
+    color: #ECECEC;
+    font-weight: 500;
+}
+QSpinBox:focus, QDoubleSpinBox:focus { border-color: #00FF88; color: #FFFFFF; }
+QTabWidget#settings_tabs::pane {
+    border: 1px solid #2A2418;
+    background-color: #0C0B09;
+    top: -1px;
+}
+QTabWidget#settings_tabs QTabBar::tab {
+    background-color: #111111;
+    color: #9A8A66;
+    border: 1px solid #2A2418;
+    padding: 5px 12px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QTabWidget#settings_tabs QTabBar::tab:selected { color: #FFE166; background-color: #0C0B09; border-bottom-color: #0C0B09; }
+QTabWidget#settings_tabs QTabBar::tab:hover { color: #E8D5A0; }
+QLabel#settings_hint { color: #8C8C8C; font-size: 10px; }
+QLabel#settings_label { color: #E8D5A0; font-size: 11px; font-weight: 500; }
+
 /* ── Explorer filter bar ── */
 QLineEdit#explorer_filter { padding: 3px 6px; font-size: 11px; }
 QComboBox#explorer_filter_combo {

@@ -49,9 +49,11 @@ def _preload_pil() -> None:
 def _redirect_output_to_launch_log() -> None:
     """Packaged builds started from a launcher/file manager have no terminal:
     stdout/stderr are closed (Windows GUI exe) or go nowhere. Send them — at the
-    Python *and* C level — to ~/.profannotate/launch.log so native crashes and
-    uncaught tracebacks are recoverable (CI's smoke test greps this file)."""
-    from profannotate.config.constants import APP_CACHE_DIR
+    Python *and* C level — to launch.log in the state directory
+    (~/.local/state/profannotate on Linux, %LOCALAPPDATA%\\ProfAnnotate\\state
+    on Windows) so native crashes and uncaught tracebacks are recoverable (CI's
+    smoke test greps this file)."""
+    from profannotate.utils.paths import log_dir
 
     try:
         if sys.stdout is not None and sys.stdout.isatty():
@@ -59,8 +61,8 @@ def _redirect_output_to_launch_log() -> None:
     except (AttributeError, ValueError):
         pass
     try:
-        APP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        log = open(APP_CACHE_DIR / "launch.log", "a", buffering=1, encoding="utf-8")  # noqa: SIM115
+        log_dir().mkdir(parents=True, exist_ok=True)
+        log = open(log_dir() / "launch.log", "a", buffering=1, encoding="utf-8")  # noqa: SIM115
     except OSError:
         return
     try:
@@ -88,33 +90,54 @@ def _configure_runtime_env() -> None:
             os.environ.setdefault("FONTCONFIG_PATH", "/etc/fonts")
 
 
-def main() -> int:
-    _setup_paths()
+def configure_identity(app) -> None:
+    """Names, app id and icon, so every desktop matches the window to its
+    .desktop file (and so to its icon):
 
-    from profannotate.utils.logger import is_packaged
+    - Wayland: the app_id is the desktop file name (Hyprland reports it as
+      the window class; KDE and GNOME look the entry up by it);
+    - X11 / XWayland: Qt sends the application name as the WM_CLASS class,
+      which the entry's StartupWMClass must match, so it is the app id too.
+      Nothing user-facing reads the application name (titles use APP_NAME).
 
-    if is_packaged():
-        _redirect_output_to_launch_log()
-    _configure_runtime_env()
-    _preload_pil()
-
-    from PySide6.QtGui import QFont, QFontDatabase, QIcon
-    from PySide6.QtWidgets import QApplication
+    No applicationDisplayName: Qt would append it to every window title
+    ("Prof Annotate v2 — Prof Annotate")."""
+    from PySide6.QtGui import QGuiApplication
 
     from profannotate.config.constants import (
-        APP_NAME,
+        APP_ID,
+        APP_ORGANIZATION,
+        APP_ORGANIZATION_DOMAIN,
         APP_VERSION,
-        FONTS_DIR,
-        ICONS_DIR,
-        STYLES_DIR,
-        WINDOW_MIN_HEIGHT,
-        WINDOW_MIN_WIDTH,
     )
+    from profannotate.utils.desktop_integration import app_icon
 
-    app = QApplication(sys.argv)
-    app.setApplicationName(APP_NAME)
+    app.setApplicationName(APP_ID)
     app.setApplicationVersion(APP_VERSION)
+    app.setOrganizationName(APP_ORGANIZATION)
+    app.setOrganizationDomain(APP_ORGANIZATION_DOMAIN)
+    if QGuiApplication.desktopFileName() != APP_ID:
+        QGuiApplication.setDesktopFileName(APP_ID)
+    if sys.platform == "win32":
+        # Groups the taskbar button under the exe's own icon, not python's.
+        try:
+            import ctypes
 
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+        except (AttributeError, OSError):
+            pass
+    app.setWindowIcon(app_icon())
+
+
+def _apply_ui_scale(factor: float) -> None:
+    """Settings > Appearance > UI scale, on top of the platform's own scale.
+    Must run before the QApplication exists. An explicit QT_SCALE_FACTOR in
+    the environment wins."""
+    if factor and abs(factor - 1.0) > 1e-3 and "QT_SCALE_FACTOR" not in os.environ:
+        os.environ["QT_SCALE_FACTOR"] = f"{max(0.5, min(3.0, factor)):.2f}"
+
+
+def _dpi_font_size(app) -> int:
     base_pt = 11
     screen = app.primaryScreen()
     if screen:
@@ -125,6 +148,46 @@ def main() -> int:
             base_pt = 13
         elif dpi >= 120:
             base_pt = 12
+    return base_pt
+
+
+def main() -> int:
+    _setup_paths()
+
+    from profannotate.utils.logger import is_packaged
+
+    if is_packaged():
+        _redirect_output_to_launch_log()
+    _configure_runtime_env()
+    _preload_pil()
+
+    from PySide6.QtGui import QFont, QFontDatabase
+    from PySide6.QtWidgets import QApplication
+
+    from profannotate.config.constants import (
+        FONTS_DIR,
+        STYLES_DIR,
+        WINDOW_MIN_HEIGHT,
+        WINDOW_MIN_WIDTH,
+    )
+    from profannotate.utils import settings
+
+    settings.migrate_legacy()  # v1's ~/.profannotate, once
+    _apply_ui_scale(settings.get("appearance/ui_scale"))
+
+    # Before the QApplication: Qt registers the app id with the desktop
+    # portal while it starts, and a second id later is refused.
+    from PySide6.QtGui import QGuiApplication
+
+    from profannotate.config.constants import APP_ID
+
+    QGuiApplication.setDesktopFileName(APP_ID)
+    app = QApplication(sys.argv)
+    configure_identity(app)
+
+    base_pt = settings.get("appearance/font_size")
+    if base_pt <= 0:
+        base_pt = _dpi_font_size(app)
     scale = base_pt / 11.0
 
     # Load Ubuntu Sans Mono — only the variable fonts (one upright + one
@@ -180,9 +243,9 @@ def main() -> int:
         qss_text = re.sub(r"font-size:\s*(\d+)px", _scale_px, qss_text)
         app.setStyleSheet(qss_text)
 
-    icon_path = ICONS_DIR / "profannotate.png"
-    if icon_path.exists():
-        app.setWindowIcon(QIcon(str(icon_path)))
+    from profannotate.utils.desktop_integration import auto_integrate
+
+    auto_integrate()  # packaged Linux binary: menu entry + icon, first run
 
     from profannotate.ui.dialogs.splash_screen import SplashScreen
     from profannotate.ui.main_window import MainWindow

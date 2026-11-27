@@ -63,12 +63,12 @@ def open_dataset(qtbot):
     """open_dataset(win, root) → streams the index and waits for the first image."""
 
     def _open(win, root: Path) -> None:
-        win._start_index_load(Path(root), flat=False, gen_yaml=False)
+        win.dataset.start_index_load(Path(root), flat=False, gen_yaml=False)
         qtbot.waitUntil(
             lambda: (
-                getattr(win, "_progress_dlg", None) is None
-                and win._canvas.image_path is not None
-                and win._canvas.image_path.startswith(str(root))
+                win.progress.dialog is None
+                and win.canvas.image_path is not None
+                and win.canvas.image_path.startswith(str(root))
             ),
             timeout=5000,
         )
@@ -76,33 +76,59 @@ def open_dataset(qtbot):
     return _open
 
 
-class FakePool:
-    """Stands in for the canvas QThreadPool: records tasks, never runs them,
-    so tests decide exactly when (and in which order) each decode completes."""
+class StalledLoads:
+    """Stands in for the prefetcher's thread pool: jobs stay queued until a
+    test runs them (`deliver`), so tests decide exactly when, and in which
+    order, each decode completes."""
 
-    def __init__(self) -> None:
-        self.tasks: list = []
+    def __init__(self, prefetcher) -> None:
+        from PySide6.QtCore import QCoreApplication
 
+        self.p = prefetcher
+        if prefetcher._pool is not None:  # let real decodes finish and land
+            prefetcher._queue.clear()
+            prefetcher._pool.waitForDone(5000)
+            QCoreApplication.processEvents()
+        prefetcher.clear()
+        prefetcher._pool = self
+        with prefetcher._drain_lock:
+            prefetcher._drain_count[0] = 0
+        self.started = 0
+
+    # QThreadPool surface the prefetcher uses
     def start(self, task, priority: int = 0) -> None:  # noqa: ARG002
-        self.tasks.append(task)
-
-    def clear(self) -> None:
-        self.tasks.clear()
+        self.started += 1  # the drain task never runs
 
     def waitForDone(self, msecs: int = -1) -> bool:  # noqa: ARG002, N802
         return True
 
+    def queued(self) -> list[str]:
+        """Queued paths, next to run first."""
+        return self.p._queue.order()
+
+    def take(self, path: str):
+        """Start `path`'s job without finishing it (it is "running")."""
+        job = self.p._queue.take(path)
+        assert job is not None, f"nothing queued for {path}"
+        return job
+
+    def finish(self, job, *, fail: bool = False) -> None:
+        from profannotate.ui.widgets.image_prefetcher import _run_job
+
+        res = _run_job(job)
+        if fail:  # the image is unreadable; its label is still parsed
+            res.image, res.image_failed = None, job.want_image
+        self.p._on_result(res)
+
+    def deliver(self, path: str, *, fail: bool = False) -> None:
+        self.finish(self.take(path), fail=fail)
+
 
 @pytest.fixture
 def stalled_canvas_loads():
-    """stalled_canvas_loads(canvas) → FakePool; image decodes stay in flight."""
+    """stalled_canvas_loads(canvas) -> StalledLoads; decodes stay queued."""
 
-    def _stall(canvas) -> FakePool:
-        canvas._ensure_loader()
-        pool = FakePool()
-        canvas._pool = pool
-        canvas._rgb_cache.clear()
-        canvas._inflight.clear()
-        return pool
+    def _stall(canvas) -> StalledLoads:
+        return StalledLoads(canvas.prefetcher)
 
     return _stall

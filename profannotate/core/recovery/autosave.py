@@ -1,6 +1,7 @@
 """
 profannotate/core/recovery/autosave.py
-Persists unsaved annotation state to ~/.profannotate/sessions/.
+Persists unsaved annotation state to the state directory's sessions/
+(utils.paths.sessions_dir: ~/.local/state/profannotate/sessions on Linux).
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from profannotate.config.constants import SESSION_CACHE_DIR
 from profannotate.core.annotation.models import (
     Annotation,
     BBox,
@@ -21,6 +21,7 @@ from profannotate.core.annotation.models import (
     SegmentationMask,
 )
 from profannotate.utils.fs import atomic_write_text
+from profannotate.utils.paths import sessions_dir
 
 logger = logging.getLogger(__name__)
 _VERSION = 1
@@ -31,7 +32,7 @@ def _key(root: str | Path) -> str:
 
 
 def _path(root: str | Path) -> Path:
-    return SESSION_CACHE_DIR / f"{_key(root)}.json"
+    return sessions_dir() / f"{_key(root)}.json"
 
 
 def save_session(root: str | Path, dirty: dict[str, ImageAnnotations]) -> bool:
@@ -44,7 +45,7 @@ def save_session(root: str | Path, dirty: dict[str, ImageAnnotations]) -> bool:
     try:
         # mkdir inside the try: an unwritable home must return False, not
         # raise out of closeEvent during shutdown.
-        SESSION_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        sessions_dir().mkdir(parents=True, exist_ok=True)
         # Compact JSON — the file is machine-only, no indent needed. Saves
         # both serialization time and disk space on large dirty maps.
         atomic_write_text(_path(root), json.dumps(payload, separators=(",", ":")))

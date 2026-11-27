@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from profannotate.config.constants import APP_CACHE_DIR
+from profannotate.utils.paths import log_dir
 
 
 def is_packaged() -> bool:
@@ -23,7 +23,6 @@ def is_packaged() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
-
 def setup_logging(level: int = logging.INFO) -> None:
     fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
     datefmt = "%H:%M:%S"
@@ -32,10 +31,10 @@ def setup_logging(level: int = logging.INFO) -> None:
     # builds stay silent on stdout/stderr.
     handlers: list[logging.Handler] = []
     try:
-        # Fails when ~/.profannotate exists as a plain file or HOME is
+        # Fails when the state directory is a plain file or HOME is
         # read-only — logging must never abort startup.
-        APP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        log_file = APP_CACHE_DIR / "profannotate.log"
+        log_file = log_dir() / "profannotate.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
         handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
     except OSError:
         pass

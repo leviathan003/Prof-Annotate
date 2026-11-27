@@ -41,7 +41,7 @@ class TutorialStep:
     title: str  # short header, e.g. "THE CANVAS"
     message: str  # Prof.'s speech
     target_attr: Optional[str] = None  # name of the MainWindow attribute to highlight
-    # `target_attr` is dotted, e.g. "_canvas" or "_file_explorer".
+    # `target_attr` is dotted, e.g. "canvas" or "file_explorer".
 
 
 def _build_steps() -> list[TutorialStep]:
@@ -54,7 +54,7 @@ def _build_steps() -> list[TutorialStep]:
                 "• 'Keybindings' reveals every shortcut at your disposal.\n"
                 "• 'Help' opens the chronicles online."
             ),
-            target_attr="_create_btn",
+            target_attr="create_btn",
         ),
         TutorialStep(
             title="THE FILE EXPLORER",
@@ -64,7 +64,7 @@ def _build_steps() -> list[TutorialStep]:
                 "Click an entry to summon it onto the canvas. Press Ctrl+O "
                 "to open a folder, Ctrl+F for a single image."
             ),
-            target_attr="_file_explorer",
+            target_attr="file_explorer",
         ),
         TutorialStep(
             title="THE STATS PANEL",
@@ -73,7 +73,7 @@ def _build_steps() -> list[TutorialStep]:
                 "image counts, annotation coverage, and the balance "
                 "between train and val. Watch it, Annotator."
             ),
-            target_attr="_stats_panel",
+            target_attr="stats_panel",
         ),
         TutorialStep(
             title="MODALITY TOGGLES",
@@ -82,7 +82,7 @@ def _build_steps() -> list[TutorialStep]:
                 "Toggle which annotations appear.\n\n"
                 "Bind them to Ctrl+1 / Ctrl+2 / Ctrl+3 for swift dismissal."
             ),
-            target_attr="_modality_selector",
+            target_attr="modality_selector",
         ),
         TutorialStep(
             title="THE CANVAS",
@@ -93,7 +93,7 @@ def _build_steps() -> list[TutorialStep]:
                 "• S — trace a segmentation mask.\n"
                 "• Middle-click to pan, scroll to zoom, Esc to retreat."
             ),
-            target_attr="_canvas",
+            target_attr="canvas",
         ),
         TutorialStep(
             title="THE JSON ORACLE",
@@ -102,7 +102,7 @@ def _build_steps() -> list[TutorialStep]:
                 "Edit the runes directly to shape the instance — the canvas "
                 "will follow your will."
             ),
-            target_attr="_json_editor",
+            target_attr="json_editor",
         ),
         TutorialStep(
             title="THE DATA.YAML SCROLL",
@@ -111,7 +111,7 @@ def _build_steps() -> list[TutorialStep]:
                 "splits — all recorded here.\n\n"
                 "Ctrl+S commits your edits; idle hands trigger a quiet autosave."
             ),
-            target_attr="_yaml_editor",
+            target_attr="yaml_editor",
         ),
         TutorialStep(
             title="THE KEYBINDINGS TOME",
@@ -119,7 +119,7 @@ def _build_steps() -> list[TutorialStep]:
                 "Every binding lies here, Annotator. When the runes "
                 "escape your memory, open this — the answers wait within."
             ),
-            target_attr="_keybindings_btn",
+            target_attr="keybindings_btn",
         ),
     ]
 
@@ -532,9 +532,9 @@ class TutorialWalkthrough:
 
     @staticmethod
     def _mark_seen() -> None:
-        from profannotate.utils.prefs import set_pref
+        from profannotate.utils import settings
 
-        set_pref("tutorial_seen", True)
+        settings.set("app/tutorial_seen", True)
 
 
 # ── Event filter: resize/move + keyboard while the tutorial is up ────────────

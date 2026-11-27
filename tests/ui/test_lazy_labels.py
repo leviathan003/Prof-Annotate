@@ -25,7 +25,7 @@ def _labels(root: Path) -> list[str]:
 
 
 def _idle(win, qtbot) -> None:
-    qtbot.waitUntil(lambda: not win._loaders and win._progress_dlg is None, timeout=5000)
+    qtbot.waitUntil(lambda: not win.dataset._loaders and win.progress.dialog is None, timeout=5000)
 
 
 def test_open_creates_no_label_files(main_window, open_dataset, make_dataset, qtbot) -> None:
@@ -34,7 +34,7 @@ def test_open_creates_no_label_files(main_window, open_dataset, make_dataset, qt
     open_dataset(win, root)
     _idle(win, qtbot)
     assert not (root / "labels").exists()
-    assert win._dataset_index.total == 5 and win._dataset_index.annotated_count == 0
+    assert win.dataset.index.total == 5 and win.dataset.index.annotated_count == 0
 
 
 def test_browsing_writes_nothing(main_window, open_dataset, make_dataset, qtbot) -> None:
@@ -42,7 +42,7 @@ def test_browsing_writes_nothing(main_window, open_dataset, make_dataset, qtbot)
     win = main_window
     open_dataset(win, root)
     for _ in range(4):
-        win._navigate_next()
+        win.nav.next()
     _idle(win, qtbot)
     assert _labels(root) == ["train/img_001.txt"]
 
@@ -51,14 +51,14 @@ def test_first_save_writes_the_label(main_window, open_dataset, make_dataset, qt
     root = make_dataset(train=2, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    canvas = win._canvas
+    canvas = win.canvas
     canvas._undo.push(canvas._annotations)
     canvas._annotations.add_instance(Annotation(0, bbox=BBox(0.5, 0.5, 0.4, 0.4)))
     canvas._mark_dirty()
-    win._navigate_next()  # autosave
+    win.nav.next()  # autosave
     assert _labels(root) == ["train/img_000.txt"]
     assert (root / "labels/train/img_000.txt").read_text().startswith("0 ")
-    assert win._dataset_index.annotated_count == 1
+    assert win.dataset.index.annotated_count == 1
 
 
 def test_materialize_on_request(main_window, open_dataset, make_dataset, dialogs, qtbot) -> None:
@@ -66,10 +66,10 @@ def test_materialize_on_request(main_window, open_dataset, make_dataset, dialogs
     win = main_window
     open_dataset(win, root)
     dialogs.confirm_answer = ACCEPT
-    win._on_materialize_labels()
+    win.dataset.materialize_labels()
     assert len(dialogs.confirms) == 1, "asks first"
     qtbot.waitUntil(lambda: len(_labels(root)) == 5, timeout=5000)
-    qtbot.waitUntil(lambda: "Created 4 empty label files" in win._status_bar.currentMessage())
+    qtbot.waitUntil(lambda: "Created 4 empty label files" in win.status_bar.currentMessage())
     assert (root / "labels/val/img_000.txt").read_text() == "0 .5 .5 .2 .2\n", "untouched"
     assert (root / "labels/train/img_002.txt").stat().st_size == 0
 
@@ -79,15 +79,15 @@ def test_materialize_declined(main_window, open_dataset, make_dataset, dialogs, 
     win = main_window
     open_dataset(win, root)
     dialogs.confirm_answer = REJECT
-    win._on_materialize_labels()
+    win.dataset.materialize_labels()
     qtbot.wait(50)
     assert _labels(root) == []
 
 
 def test_materialize_needs_a_dataset(main_window, dialogs) -> None:
-    main_window._on_materialize_labels()
+    main_window.dataset.materialize_labels()
     assert dialogs.confirms == []
-    assert "No dataset loaded" in main_window._status_bar.currentMessage()
+    assert "No dataset loaded" in main_window.status_bar.currentMessage()
 
 
 def test_no_annotations_prompt_only_on_first_open(
@@ -103,13 +103,13 @@ def test_no_annotations_prompt_only_on_first_open(
     root = make_dataset(train=2, val=1, yaml=BBOX_YAML)
     win = main_window
 
-    win._open_dataset(root)
+    win.dataset.open_dataset(root)
     assert prompts == ["m"]
     _idle(win, qtbot)
-    assert win._dataset_index.total == 3
+    assert win.dataset.index.total == 3
 
-    win._open_dataset(root)
+    win.dataset.open_dataset(root)
     assert prompts == ["m"], "not asked again"
     _idle(win, qtbot)
-    assert win._dataset_index.total == 3
+    assert win.dataset.index.total == 3
     assert _labels(root) == []

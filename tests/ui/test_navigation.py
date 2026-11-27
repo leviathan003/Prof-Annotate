@@ -30,7 +30,7 @@ BAD = Annotation(
 
 
 def _edit(win, inst: Annotation) -> None:
-    canvas = win._canvas
+    canvas = win.canvas
     canvas._undo.push(canvas._annotations)
     canvas._annotations.add_instance(inst)
     canvas._rebuild_overlays()
@@ -54,11 +54,11 @@ def test_navigate_autosaves_valid_edits(main_window, open_dataset, ds) -> None:
     win = main_window
     open_dataset(win, ds)
     _edit(win, GOOD)
-    win._navigate_next()
+    win.nav.next()
     assert _label(ds, 0).read_text(encoding="utf-8").startswith("0 0.5")
-    assert win._current_entry.image_path == _image(ds, 1)
-    assert _image(ds, 0) not in win._dirty_map
-    assert _image(ds, 0) not in win._file_explorer._model._unsaved
+    assert win.nav.current_entry.image_path == _image(ds, 1)
+    assert _image(ds, 0) not in win.session.dirty_map
+    assert _image(ds, 0) not in win.file_explorer._model._unsaved
 
 
 def test_autosave_marks_the_canvas_image_not_current_entry(
@@ -68,20 +68,20 @@ def test_autosave_marks_the_canvas_image_not_current_entry(
     A, and saving them must mark A saved — the old code marked B."""
     win = main_window
     open_dataset(win, ds)
-    stalled_canvas_loads(win._canvas)
-    win._navigate_next()  # B requested, decode never completes
-    assert win._current_entry.image_path == _image(ds, 1)
-    assert win._canvas.image_path == _image(ds, 0)
+    stalled_canvas_loads(win.canvas)
+    win.nav.next()  # B requested, decode never completes
+    assert win.nav.current_entry.image_path == _image(ds, 1)
+    assert win.canvas.image_path == _image(ds, 0)
 
     _edit(win, GOOD)
-    model = win._file_explorer._model
+    model = win.file_explorer._model
     assert _image(ds, 0) in model._unsaved
 
-    win._navigate_next()  # → C; autosaves the canvas's A edits
+    win.nav.next()  # → C; autosaves the canvas's A edits
     assert _label(ds, 0).read_text(encoding="utf-8").strip()
     assert _image(ds, 0) not in model._unsaved
-    assert _image(ds, 0) not in win._dirty_map
-    entries = {e.image_path: e for e in win._dataset_index.entries}
+    assert _image(ds, 0) not in win.session.dirty_map
+    entries = {e.image_path: e for e in win.dataset.index.entries}
     assert entries[_image(ds, 0)].has_label is True
     assert entries[_image(ds, 1)].has_label is False, "B was never edited"
 
@@ -91,23 +91,23 @@ def test_navigation_blocked_by_bbox_violation(main_window, open_dataset, ds, dia
     open_dataset(win, ds)
     before = _label(ds, 0).read_text(encoding="utf-8") if _label(ds, 0).exists() else ""
     _edit(win, BAD)
-    win._navigate_next()
+    win.nav.next()
     assert dialogs.errors, "the violation warning was shown"
-    assert win._current_entry.image_path == _image(ds, 0), "stayed on the image"
-    assert win._canvas.is_dirty()
+    assert win.nav.current_entry.image_path == _image(ds, 0), "stayed on the image"
+    assert win.canvas.is_dirty()
     after = _label(ds, 0).read_text(encoding="utf-8") if _label(ds, 0).exists() else ""
     assert after == before, "invalid edits were written to disk"
-    assert _image(ds, 0) in win._dirty_map
+    assert _image(ds, 0) in win.session.dirty_map
 
 
 def test_ctrl_s_and_navigation_share_the_check(main_window, open_dataset, ds, dialogs) -> None:
     win = main_window
     open_dataset(win, ds)
     _edit(win, BAD)
-    win._canvas._save()
+    win.canvas.save()
     assert len(dialogs.errors) == 1
-    assert win._canvas.is_dirty()
-    win._navigate_next()
+    assert win.canvas.is_dirty()
+    win.nav.next()
     assert len(dialogs.errors) == 2
 
 
@@ -130,15 +130,15 @@ def test_failed_write_keeps_edits_unsaved(
     open_dataset(win, ds)
     _edit(win, GOOD)
     monkeypatch.setattr(writer, "write_label_file", lambda *a, **k: False)
-    win._navigate_next()
-    assert win._current_entry.image_path == _image(ds, 1), "a read-only dataset stays browsable"
-    assert _image(ds, 0) in win._dirty_map
-    assert _image(ds, 0) in win._file_explorer._model._unsaved
+    win.nav.next()
+    assert win.nav.current_entry.image_path == _image(ds, 1), "a read-only dataset stays browsable"
+    assert _image(ds, 0) in win.session.dirty_map
+    assert _image(ds, 0) in win.file_explorer._model._unsaved
 
-    win._navigate_prev()  # back to A: the edits are shown, still dirty
-    qtbot.waitUntil(lambda: win._canvas.image_path == _image(ds, 0), timeout=3000)
-    assert win._canvas.is_dirty()
-    assert len(win._canvas._annotations.instances) == 1
+    win.nav.prev()  # back to A: the edits are shown, still dirty
+    qtbot.waitUntil(lambda: win.canvas.image_path == _image(ds, 0), timeout=3000)
+    assert win.canvas.is_dirty()
+    assert len(win.canvas._annotations.instances) == 1
 
 
 def test_switching_dataset_flushes_old_work(main_window, open_dataset, make_dataset) -> None:
@@ -150,7 +150,7 @@ def test_switching_dataset_flushes_old_work(main_window, open_dataset, make_data
     open_dataset(win, second)
     assert _label(first, 0).read_text(encoding="utf-8").strip(), "edits written before switching"
     assert load_session(second) is None, "old dataset's edits leaked into the new session"
-    assert win._dirty_map == {}
+    assert win.session.dirty_map == {}
 
 
 def test_switching_dataset_with_invalid_edits_keeps_them_in_old_session(
@@ -164,4 +164,26 @@ def test_switching_dataset_with_invalid_edits_keeps_them_in_old_session(
     open_dataset(win, second)
     session = load_session(first)
     assert session is not None and _image(first, 0) in session
-    assert win._dirty_map == {}
+    assert win.session.dirty_map == {}
+
+
+def test_canvas_save_validates_unless_told_not_to(main_window, open_dataset, ds, dialogs) -> None:
+    win = main_window
+    open_dataset(win, ds)
+    _edit(win, BAD)
+    assert win.canvas.save() is False, "violations block Ctrl+S"
+    assert not _label(ds, 0).exists() or not _label(ds, 0).read_text(encoding="utf-8").strip()
+    assert win.canvas.save(validate=False) is True
+    assert _label(ds, 0).read_text(encoding="utf-8").strip()
+    assert not win.canvas.is_dirty()
+
+
+def test_canvas_undo_redo_api(main_window, open_dataset, ds) -> None:
+    win = main_window
+    open_dataset(win, ds)
+    canvas = win.canvas
+    assert canvas.undo() is False, "nothing to undo yet"
+    _edit(win, GOOD)
+    assert canvas.undo() is True and canvas.annotations().instances == []
+    assert canvas.redo() is True and len(canvas.annotations().instances) == 1
+    assert canvas.redo() is False

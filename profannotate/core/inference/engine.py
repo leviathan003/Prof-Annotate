@@ -220,6 +220,55 @@ class InferenceEngine:
         return {"raw": outputs, "input_shape": blob.shape, "nc": self._nc, "nm": self._nm}
 
 
+def model_path_setting() -> Path:
+    """The model the settings select ("" = the bundled one)."""
+    from profannotate.utils import settings
+
+    chosen = settings.get("model/path")
+    return Path(chosen) if chosen else ONNX_MODEL_PATH
+
+
+def make_engine() -> InferenceEngine:
+    """An engine for the model and thread count chosen in the settings.
+    PROFANNOTATE_THREADS, when set, still wins over the thread setting."""
+    from profannotate.utils import settings
+
+    threads = settings.get("performance/inference_threads")
+    if os.environ.get("PROFANNOTATE_THREADS", "").strip() or threads <= 0:
+        threads = None  # resolve_num_threads reads the env var / default
+    return InferenceEngine(model_path_setting(), num_threads=threads)
+
+
+def model_info(path: str | Path) -> dict:
+    """What the Settings dialog shows about a model file: size, input shape,
+    keypoint count, classes and nm from its metadata. Loads the session (a
+    second or so for the bundled model), so call it off the GUI thread."""
+    import json
+
+    import onnxruntime as ort
+
+    path = Path(path)
+    info: dict = {"path": str(path), "size_mb": round(path.stat().st_size / 2**20, 1)}
+    opts = _make_session_opts(1)
+    with _suppress_stderr():
+        session = ort.InferenceSession(str(path), sess_options=opts, providers=list(ONNX_PROVIDERS))
+    try:
+        md = session.get_modelmeta().custom_metadata_map or {}
+        inp = session.get_inputs()[0]
+        info["input"] = "x".join(str(d) for d in inp.shape)
+        info["outputs"] = [o.name for o in session.get_outputs()]
+        for key in ("kpt_shape", "nc", "nm", "task", "names", "description", "version"):
+            if key in md:
+                info[key] = md[key]
+        try:
+            info["keypoints"] = int(json.loads(md["kpt_shape"])[0]) if "kpt_shape" in md else None
+        except (ValueError, TypeError, IndexError):
+            info["keypoints"] = None
+    finally:
+        del session
+    return info
+
+
 def _preprocess(image_rgb: np.ndarray) -> np.ndarray:
     import cv2
 

@@ -9,15 +9,12 @@ from typing import Optional
 
 from PySide6.QtCore import (
     QEvent,
-    QObject,
     QPointF,
     QRectF,
-    QRunnable,
     Qt,
-    QThreadPool,
     Signal,
 )
-from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsPixmapItem,
@@ -65,90 +62,18 @@ from profannotate.ui.overlays.bbox_overlay import (
 from profannotate.ui.overlays.diff_overlay import DiffOverlay
 from profannotate.ui.overlays.keypoint_overlay import KeypointOverlay
 from profannotate.ui.overlays.segmentation_overlay import SegmentationOverlay
-from profannotate.utils.image import load_image_rgb, numpy_to_qpixmap
+from profannotate.ui.widgets.image_prefetcher import ImagePrefetcher
 
 
 def _to_scene(view: QGraphicsView, event: QMouseEvent) -> QPointF:
     return view.mapToScene(event.position().toPoint())
 
 
-class _LoaderSignals(QObject):
-    """Cross-thread signal sink for image-load tasks. RGB array stays as numpy
-    so the worker thread never touches QPixmap (which must live on the GUI
-    thread). Generation is checked by the slot to drop stale results."""
-
-    done = Signal(int, str, object)  # generation, path, rgb_array_or_None
-
-
-class _ImageLoadTask(QRunnable):
-    def __init__(
-        self, generation: int, path: str, signals: _LoaderSignals, max_side: int | None = None
-    ) -> None:
-        super().__init__()
-        self._gen = generation
-        self._path = path
-        self._signals = signals
-        self._max_side = max_side
-        self.setAutoDelete(True)
-
-    def run(self) -> None:  # noqa: D401
-        rgb = load_image_rgb(self._path, max_side=self._max_side)
-        self._signals.done.emit(self._gen, self._path, rgb)
-
-
-class _RgbCache:
-    """Ordered-dict LRU keyed by image path, holding decoded RGB numpy arrays.
-
-    Budgeted by BYTES, not entry count: a fixed entry cap let the cache grow
-    to several GB on high-resolution datasets (a 6000×4000 photo decodes to
-    ~72 MB), which swapped and then OOM-killed the process on 8 GB machines.
-    """
-
-    def __init__(self, budget_bytes: int) -> None:
-        from collections import OrderedDict
-
-        self._cache: "OrderedDict[str, object]" = OrderedDict()
-        self._budget = budget_bytes
-        self._used = 0
-
-    @staticmethod
-    def _size(val) -> int:
-        return int(getattr(val, "nbytes", 0))
-
-    def get(self, key: str):
-        if key not in self._cache:
-            return None
-        self._cache.move_to_end(key)
-        return self._cache[key]
-
-    def put(self, key: str, val) -> None:
-        old = self._cache.pop(key, None)
-        if old is not None:
-            self._used -= self._size(old)
-        self._cache[key] = val
-        self._used += self._size(val)
-        # Always keep the most recent entry even if it alone exceeds budget.
-        while self._used > self._budget and len(self._cache) > 1:
-            _, evicted = self._cache.popitem(last=False)
-            self._used -= self._size(evicted)
-
-    @property
-    def near_budget(self) -> bool:
-        return self._used >= self._budget * 0.8
-
-    def __contains__(self, key: str) -> bool:
-        return key in self._cache
-
-    def clear(self) -> None:
-        self._cache.clear()
-        self._used = 0
-
-
 class AnnotationCanvas(QFrame):
     annotations_changed = Signal(object)
     save_requested = Signal(object)
     undo_requested = Signal()
-    undo_performed = Signal()
+    redo_requested = Signal()
     image_loaded = Signal(str, int, int, bool, bool)
     auto_annotate_triggered = Signal()
     navigate_next = Signal()
@@ -252,6 +177,13 @@ class AnnotationCanvas(QFrame):
         self._pixmap_item: Optional[QGraphicsPixmapItem] = None
         self._set_border("unannotated")
 
+        # Decoding, label parsing and the neighbour window live here; the
+        # canvas only shows what it hands over.
+        self.prefetcher = ImagePrefetcher(self, max_side=self._decode_cap)
+        self.prefetcher.foreground_ready.connect(self._on_frame_ready)
+        self.prefetcher.foreground_failed.connect(self._on_frame_failed)
+        self._pending: Optional[tuple] = None  # (entry, unsaved) being loaded
+
     # ── Public API ────────────────────────────────────────────────────────────
 
     def load_entry(
@@ -263,16 +195,34 @@ class AnnotationCanvas(QFrame):
     ) -> None:
         """Show `entry`. `unsaved` (edits recovered from a crash session, or
         kept after a failed save) is shown instead of the label on disk, and
-        the canvas starts dirty so the next save or autosave writes it."""
+        the canvas starts dirty so the next save or autosave writes it.
+
+        A prefetched frame paints at once; otherwise it paints when its decode
+        lands. Until then the previous image stays on screen."""
         self._num_keypoints = num_keypoints
         self._active_kpt_names = active_kpt_names
-        if unsaved is not None:
-            ann = unsaved
-        else:
-            from profannotate.core.annotation.parser import parse_label_file
+        self._pending = (entry, unsaved)
+        img, label = self.prefetcher.request(entry, num_keypoints, want_label=unsaved is None)
+        if img is not None:
+            self._show_frame(img, label)
 
-            ann = parse_label_file(entry.image_path, entry.label_path, num_keypoints)
-        self._start_image_load(entry.image_path, ann, dirty=unsaved is not None)
+    def prefetch_window(self, rows, pos: int, direction: int = 0) -> list[str]:
+        """Decode the neighbours of `rows[pos]` the arrow keys reach next
+        (see ImagePrefetcher.set_window). Skipped while the window is hidden:
+        no point spending disk and CPU on images nobody is looking at."""
+        window = self.window()
+        if window is not None and not window.isVisible():
+            return []
+        return self.prefetcher.set_window(rows, pos, direction, self._num_keypoints)
+
+    def annotations(self) -> Optional[ImageAnnotations]:
+        """The annotations on screen (edited in place), None before the first
+        image renders."""
+        return self._annotations
+
+    @property
+    def num_keypoints(self) -> int:
+        return self._num_keypoints
 
     @property
     def image_path(self) -> str | None:
@@ -284,11 +234,13 @@ class AnnotationCanvas(QFrame):
         return self._dirty
 
     def mark_saved(self) -> None:
-        """The displayed annotations were written to disk outside `_save`
+        """The displayed annotations were written to disk outside `save`
         (autosave on navigation): clear the dirty state and undo history."""
         self._dirty = False
         self._undo.clear()
         self._update_border()
+        if self._annotations is not None:
+            self.prefetcher.forget_label(self._annotations.image_path)
 
     def find_violations(self) -> list[int]:
         """Instances with keypoints or mask points outside their bbox. The same
@@ -365,105 +317,42 @@ class AnnotationCanvas(QFrame):
 
     # ── Image loading ─────────────────────────────────────────────────────────
 
-    # ── Pixmap cache + thread pool (lazy init) ────────────────────────────────
-
-    def _ensure_loader(self) -> None:
-        if getattr(self, "_rgb_cache", None) is not None:
-            return
-        # Byte budget adapts to the device class — entry counts don't bound
-        # memory when a single decoded photo can be 70+ MB.
-        from profannotate.utils.ui_scaling import form_factor
-
-        ff = form_factor()
-        if ff == "tiny":
-            budget = 128
-        elif ff == "small":
-            budget = 192
-        elif ff == "medium":
-            budget = 256
-        else:
-            budget = 384
-        self._rgb_cache = _RgbCache(budget_bytes=budget * 1024 * 1024)
-        # JPEG draft-mode cap: decode at up to ~2× the screen's long side —
-        # imperceptible at normal zoom, and huge photos stop costing seconds
-        # of decode (and 70+ MB each) on weak CPUs.
+    def _decode_cap(self) -> int:
+        """Decode at up to ~2x the screen's long side (JPEG draft mode):
+        invisible at normal zoom, and huge photos stop costing seconds of
+        decode and 70+ MB each on weak CPUs."""
         from profannotate.utils.ui_scaling import screen_for
 
         screen = screen_for(self)
-        self._decode_max_side = 2 * max(screen.width, screen.height)
-        self._load_signals = _LoaderSignals()
-        self._load_signals.done.connect(self._on_load_done, Qt.ConnectionType.QueuedConnection)
-        self._load_gen = 0  # incremented on every foreground request
-        self._foreground_path: Optional[str] = None
-        self._pool = QThreadPool(self)
-        # Two slots — one for the foreground request, one for opportunistic prefetch.
-        # The OS file cache plus the LRU above handle the rest.
-        self._pool.setMaxThreadCount(2)
-        self._inflight: set[str] = set()
+        return 2 * max(screen.width, screen.height)
 
-    def _start_image_load(self, path: str, ann: ImageAnnotations, dirty: bool = False) -> None:
-        self._ensure_loader()
+    def _on_frame_ready(self, path: str, img, label) -> None:
+        if self._pending is not None and self._pending[0].image_path == path:
+            self._show_frame(img, label)
+
+    def _on_frame_failed(self, path: str) -> None:
+        if self._pending is not None and self._pending[0].image_path == path:
+            self._pending = None
+            self._on_image_failed()
+
+    def _show_frame(self, img, label) -> None:
+        """Paint the pending entry: `img` is its decoded QImage, `label` its
+        parsed label `(key, annotations)` when the prefetcher had a current
+        one (else it is read here)."""
+        entry, unsaved = self._pending
+        self._pending = None
+        if unsaved is not None:
+            ann, dirty = unsaved, True
+        elif label is not None:
+            ann, dirty = label[1], False
+        else:
+            from profannotate.core.annotation.parser import parse_label_file
+
+            ann = parse_label_file(entry.image_path, entry.label_path, self._num_keypoints)
+            dirty = False
         self._pending_ann = ann
         self._pending_dirty = dirty
-        self._load_gen += 1
-        gen = self._load_gen
-        self._foreground_path = path
-
-        cached = self._rgb_cache.get(path)
-        if cached is not None:
-            # Synchronous paint — bypass the worker entirely.
-            self._render_rgb(gen, path, cached)
-            return
-
-        if path not in self._inflight:
-            self._inflight.add(path)
-            self._pool.start(_ImageLoadTask(gen, path, self._load_signals, self._decode_max_side))
-
-    def prefetch_paths(self, paths: list[str]) -> None:
-        """Kick off background loads for `paths` that aren't already cached
-        or already queued. Safe to call rapidly — duplicates are ignored.
-
-        Skipped when the window isn't visible — no point burning disk I/O
-        and decoder cycles for images the annotator isn't looking at."""
-        window = self.window()
-        if window is not None and not window.isVisible():
-            return
-        self._ensure_loader()
-        for path in paths:
-            # Prefetching past the byte budget just decodes images that get
-            # evicted immediately — wasted CPU and memory churn.
-            if self._rgb_cache.near_budget:
-                return
-            if not path or path in self._rgb_cache or path in self._inflight:
-                continue
-            self._inflight.add(path)
-            # generation 0 = prefetch (never matches the foreground gen, so
-            # the slot only stores into the cache and does not repaint).
-            self._pool.start(_ImageLoadTask(0, path, self._load_signals, self._decode_max_side))
-
-    def _on_load_done(self, gen: int, path: str, rgb) -> None:  # noqa: ARG002
-        # Match on the path, not the generation: when the foreground image was
-        # already queued (as a prefetch, gen 0, or by an earlier visit, A→B→A),
-        # _start_image_load starts no new task, so the result that arrives
-        # carries an old generation. Dropping it left the canvas stuck on the
-        # previous image while the window believed the new one was shown.
-        self._inflight.discard(path)
-        is_foreground = path == self._foreground_path
-        if rgb is None:
-            if is_foreground:
-                self._on_image_failed()
-            return
-        self._rgb_cache.put(path, rgb)
-        if is_foreground:
-            self._render_rgb(self._load_gen, path, rgb)
-
-    def _render_rgb(self, gen: int, path: str, rgb) -> None:
-        if gen != self._load_gen or path != self._foreground_path:
-            return
-        self._foreground_path = None  # rendered; a late duplicate must not re-render
-        h, w = rgb.shape[:2]
-        pixmap = numpy_to_qpixmap(rgb)
-        self._on_image_loaded(pixmap, w, h)
+        self._on_image_loaded(QPixmap.fromImage(img), img.width(), img.height())
 
     def _on_image_loaded(self, pixmap, w: int, h: int) -> None:
         self._img_w = w
@@ -760,14 +649,18 @@ class AnnotationCanvas(QFrame):
         self._violation_active = True
         ErrorDialog(msg, parent=self.window()).exec()
 
-    def _save(self) -> None:
+    def save(self, validate: bool = True) -> bool:
+        """Write the annotations to their label file (Ctrl+S). With
+        `validate`, instances with points outside their bbox are shown and
+        nothing is written. Returns True when the label was written."""
         if self._annotations is None:
-            return
+            return False
 
-        violations = self.find_violations()
-        if violations:
-            self.show_violations(violations)
-            return
+        if validate:
+            violations = self.find_violations()
+            if violations:
+                self.show_violations(violations)
+                return False
 
         self._clear_violations()
         from profannotate.core.annotation.writer import write_label_file
@@ -781,12 +674,14 @@ class AnnotationCanvas(QFrame):
                 "location and try again — your work remains here, unsaved, until then.",
                 parent=self.window(),
             ).exec()
-            return
+            return False
 
         self._dirty = False
         self._undo.clear()
         self._update_border()
+        self.prefetcher.forget_label(self._annotations.image_path)
         self.save_requested.emit(self._annotations)
+        return True
 
     # ── Drawing callbacks ─────────────────────────────────────────────────────
 
@@ -923,40 +818,58 @@ class AnnotationCanvas(QFrame):
 
     # ── Undo ──────────────────────────────────────────────────────────────────
 
-    def _undo_action(self) -> None:
-        state = self._undo.undo()
+    def undo(self) -> bool:
+        """Step back one edit (Ctrl+Z); the undone state can be redone."""
+        if self._annotations is None:
+            return False
+        state = self._undo.undo(self._annotations)
         if state is not None:
-            self._annotations = state
-            self._selected_instance = None
-            self._selected_kpt_idx = None
-            self._selected_pt_idx = None
-            self._dragging = False
-            self._drag_type = None
-            self._drag_undo_pushed = False
-            self._bbox_drag_handle = HANDLE_NONE
-            self._bbox_drag_orig = None
-            self._bbox_kpts_orig = None
-            self._bbox_seg_orig = None
-            self._bbox_drag_scene_orig = None
-            self._violation_active = False
+            self._restore_state(state)
+        elif self._active_draw_mode == "seg":
+            self._create_seg_preview()
+        return state is not None
 
-            self._rebuild_overlays()
-            self._mark_dirty()
-            self.instance_deselected.emit()
+    def redo(self) -> bool:
+        """Re-apply the last undone edit (Ctrl+Shift+Z)."""
+        if self._annotations is None:
+            return False
+        state = self._undo.redo(self._annotations)
+        if state is not None:
+            self._restore_state(state)
+        return state is not None
 
-            if self._active_draw_mode == "kpts" and self._kpt_tool and self._annotations.instances:
-                inst = self._annotations.instances[0]
-                if inst.keypoints:
-                    next_idx = next(
-                        (
-                            i
-                            for i, kp in enumerate(inst.keypoints)
-                            if kp is None or (kp.x == 0 and kp.y == 0)
-                        ),
-                        0,
-                    )
-                    self._kpt_tool._current_idx = next_idx
-                    self._update_kpt_mode_label()
+    def _restore_state(self, state: ImageAnnotations) -> None:
+        self._annotations = state
+        self._selected_instance = None
+        self._selected_kpt_idx = None
+        self._selected_pt_idx = None
+        self._dragging = False
+        self._drag_type = None
+        self._drag_undo_pushed = False
+        self._bbox_drag_handle = HANDLE_NONE
+        self._bbox_drag_orig = None
+        self._bbox_kpts_orig = None
+        self._bbox_seg_orig = None
+        self._bbox_drag_scene_orig = None
+        self._violation_active = False
+
+        self._rebuild_overlays()
+        self._mark_dirty()
+        self.instance_deselected.emit()
+
+        if self._active_draw_mode == "kpts" and self._kpt_tool and self._annotations.instances:
+            inst = self._annotations.instances[0]
+            if inst.keypoints:
+                next_idx = next(
+                    (
+                        i
+                        for i, kp in enumerate(inst.keypoints)
+                        if kp is None or (kp.x == 0 and kp.y == 0)
+                    ),
+                    0,
+                )
+                self._kpt_tool._current_idx = next_idx
+                self._update_kpt_mode_label()
 
         if self._active_draw_mode == "seg":
             self._create_seg_preview()
@@ -995,38 +908,36 @@ class AnnotationCanvas(QFrame):
             self._view.scale(factor, factor)
 
     def _handle_key(self, event: QKeyEvent) -> bool:
-        key = event.key()
-        mods = event.modifiers()
-
-        if mods == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
-            if key == Qt.Key.Key_A:
-                self.auto_annotate_triggered.emit()
+        """Canvas keys come from the shortcut registry (config/shortcuts.py)."""
+        actions = SC.canvas_actions(event)
+        if not actions:
+            return False
+        # A selected point takes the arrow keys before navigation does.
+        if "edit.nudge" in actions and (
+            self._selected_kpt_idx is not None or self._selected_pt_idx is not None
+        ):
+            return self._nudge(event.key())
+        for action in actions:
+            if action != "edit.nudge" and self._run_key_action(action):
                 return True
+        return False
 
-        if mods == Qt.KeyboardModifier.ControlModifier:
-            if key == Qt.Key.Key_S:
-                self._save()
-                return True
-            if key == Qt.Key.Key_Z:
-                if (
-                    self._active_draw_mode == "seg"
-                    and self._seg_tool
-                    and self._seg_tool.point_count > 0
-                ):
-                    self._seg_tool.undo_last_point()
-                    self._update_seg_preview()
-                    return True
+    def _run_key_action(self, action: str) -> bool:  # noqa: C901
+        if action == "annotate.auto":
+            self.auto_annotate_triggered.emit()
+        elif action == "edit.undo":
+            if self._active_draw_mode == "seg" and self._seg_tool and self._seg_tool.point_count > 0:
+                self._seg_tool.undo_last_point()
+                self._update_seg_preview()
+            else:
                 self.undo_requested.emit()
-                return True
-            if key == Qt.Key.Key_Y:
-                self.auto_annotate_triggered.emit()
-                return True
-
-        if key == Qt.Key.Key_Return and self._diff_item is not None:
+        elif action == "edit.redo":
+            self.redo_requested.emit()
+        elif action == "diff.accept":
+            if self._diff_item is None:
+                return False
             self.accept_diff()
-            return True
-
-        if key == Qt.Key.Key_Escape:
+        elif action == "edit.escape":
             if self._diff_item is not None:
                 self.reject_diff()
             elif self._active_draw_mode:
@@ -1034,39 +945,21 @@ class AnnotationCanvas(QFrame):
             else:
                 self._deselect()
             self._view.setFocus()
-            return True
-
-        if not mods:
-            if key == SC.DRAW_BBOX:
-                self._toggle_draw_mode("bbox")
-                return True
-            if key == SC.DRAW_KEYPOINT:
-                self._toggle_draw_mode("kpts")
-                return True
-            if key == SC.DRAW_SEGMENTATION:
-                self._toggle_draw_mode("seg")
-                return True
-            if key == Qt.Key.Key_D:
-                self.navigate_next.emit()
-                return True
-            if key == Qt.Key.Key_A:
-                self.navigate_prev.emit()
-                return True
-
-        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right):
-            if self._selected_kpt_idx is not None or self._selected_pt_idx is not None:
-                return self._nudge(key)
-            if key == Qt.Key.Key_Left:
-                self.navigate_prev.emit()
-                return True
-            if key == Qt.Key.Key_Right:
-                self.navigate_next.emit()
-                return True
-
-        if key == Qt.Key.Key_Delete:
+        elif action == "draw.bbox":
+            self._toggle_draw_mode("bbox")
+        elif action == "draw.kpts":
+            self._toggle_draw_mode("kpts")
+        elif action == "draw.seg":
+            self._toggle_draw_mode("seg")
+        elif action == "nav.next":
+            self.navigate_next.emit()
+        elif action == "nav.prev":
+            self.navigate_prev.emit()
+        elif action == "edit.delete":
             return self._delete_selected()
-
-        return False
+        else:
+            return False
+        return True
 
     def _handle_double_click(self, event: QMouseEvent) -> bool:
         if event.button() != Qt.MouseButton.LeftButton:

@@ -44,14 +44,14 @@ def test_accept_restores_edits_on_canvas(
     win = main_window
     open_dataset(win, root)
     assert len(dialogs.confirms) == 1
-    qtbot.waitUntil(lambda: win._canvas.is_dirty(), timeout=3000)
-    assert win._canvas.image_path == img
-    assert len(win._canvas._annotations.instances) == 2
-    assert img in win._dirty_map
-    assert img in win._file_explorer._model._unsaved
+    qtbot.waitUntil(lambda: win.canvas.is_dirty(), timeout=3000)
+    assert win.canvas.image_path == img
+    assert len(win.canvas._annotations.instances) == 2
+    assert img in win.session.dirty_map
+    assert img in win.file_explorer._model._unsaved
     assert (root / "labels" / "train" / "img_000.txt").read_text(encoding="utf-8") == DISK_LABEL
     # Images that no longer exist are not offered back.
-    assert set(win._dirty_map) == {img}
+    assert set(win.session.dirty_map) == {img}
 
 
 def test_recovered_edits_are_saved_on_navigation(
@@ -61,8 +61,8 @@ def test_recovered_edits_are_saved_on_navigation(
     dialogs.confirm_answer = ACCEPT
     win = main_window
     open_dataset(win, root)
-    qtbot.waitUntil(lambda: win._canvas.is_dirty(), timeout=3000)
-    win._navigate_next()
+    qtbot.waitUntil(lambda: win.canvas.is_dirty(), timeout=3000)
+    win.nav.next()
     text = (root / "labels" / "train" / "img_000.txt").read_text(encoding="utf-8")
     assert len(text.splitlines()) == 2
     assert load_session(root) is None, "session cleared once everything is saved"
@@ -75,9 +75,9 @@ def test_reject_discards_session(main_window, open_dataset, dialogs, ds_with_ses
     open_dataset(win, root)
     assert len(dialogs.confirms) == 1
     assert load_session(root) is None
-    assert img not in win._dirty_map
-    assert not win._canvas.is_dirty()
-    assert len(win._canvas._annotations.instances) == 1  # the label on disk
+    assert img not in win.session.dirty_map
+    assert not win.canvas.is_dirty()
+    assert len(win.canvas._annotations.instances) == 1  # the label on disk
 
 
 def test_no_prompt_without_session(main_window, open_dataset, dialogs, make_dataset):

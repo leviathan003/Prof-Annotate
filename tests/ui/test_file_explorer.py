@@ -37,9 +37,10 @@ def _rows(model, group: int) -> list[str]:
 def small_chunks(monkeypatch):
     """Make the GUI loader stream in chunks of 2, so a tiny dataset arrives
     in several pieces."""
-    from profannotate.ui.main_window import _DatasetIndexLoader
+    from profannotate.ui.controllers.index_loader import DatasetIndexLoader as _DatasetIndexLoader
 
     monkeypatch.setattr(_DatasetIndexLoader, "chunk_size", 2)
+    monkeypatch.setattr(_DatasetIndexLoader, "batch_interval", 0)
 
 
 # ── Streaming into the explorer ───────────────────────────────────────────────
@@ -78,23 +79,23 @@ def test_open_streams_rows_without_rebuilding(
     win = main_window
     models: set[int] = set()
     chunks: list[int] = []
-    orig = win._file_explorer.append_entries
+    orig = win.file_explorer.append_entries
 
     def _spy(chunk) -> None:
-        models.add(id(win._file_explorer._model))
+        models.add(id(win.file_explorer._model))
         chunks.append(len(chunk))
         orig(chunk)
 
-    win._file_explorer.append_entries = _spy
+    win.file_explorer.append_entries = _spy
     open_dataset(win, root)
     qtbot.waitUntil(
-        lambda: getattr(win, "_progress_dlg", None) is None and win._dataset_index.total == 8
+        lambda: win.progress.dialog is None and win.dataset.index.total == 8
     )
 
-    model = win._file_explorer._model
+    model = win.file_explorer._model
     assert chunks == [2, 2, 2, 2], "streamed in several chunks"
     assert len(models) == 1, "one model for the whole stream"
-    idx = win._dataset_index
+    idx = win.dataset.index
     assert _rows(model, 0) == [e.image_path for e in idx.train_entries]
     assert _rows(model, 1) == [e.image_path for e in idx.val_entries]
 
@@ -103,12 +104,12 @@ def test_chunks_from_a_replaced_load_are_dropped(main_window, open_dataset, make
     root = make_dataset(train=2, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    idx = win._dataset_index
+    idx = win.dataset.index
     stray = [ImageEntry(str(Path(root, "zz.jpg")), "zz.txt", "train")]
-    win._on_index_chunk(win._load_gen - 1, stray)
+    win.dataset._on_index_chunk(win.dataset._load_gen - 1, stray)
     assert (
         idx.total == 2
-        and win._file_explorer._model.rowCount(win._file_explorer._model.index(0, 0)) == 2
+        and win.file_explorer._model.rowCount(win.file_explorer._model.index(0, 0)) == 2
     )
 
 
@@ -122,15 +123,15 @@ def test_a_replaced_load_winds_down_quietly(
     first = make_dataset(train=30, yaml=BBOX_YAML, labels=labels)
     second = make_dataset(train=2, yaml=BBOX_YAML)
     win = main_window
-    win._start_index_load(first, flat=False, gen_yaml=False)
+    win.dataset.start_index_load(first, flat=False, gen_yaml=False)
     open_dataset(win, second)  # replaces the first load straight away
-    qtbot.waitUntil(lambda: not win._loaders, timeout=5000)
-    assert win._dataset_index.root == second.resolve()
-    assert win._dataset_index.total == 2
+    qtbot.waitUntil(lambda: not win.dataset._loaders, timeout=5000)
+    assert win.dataset.index.root == second.resolve()
+    assert win.dataset.index.total == 2
 
-    win._on_index_failed(win._load_gen - 1, "boom")
+    win.dataset._on_index_failed(win.dataset._load_gen - 1, "boom")
     assert dialogs.errors == [], "a replaced load's error is dropped"
-    win._on_index_failed(win._load_gen, "boom")
+    win.dataset._on_index_failed(win.dataset._load_gen, "boom")
     assert dialogs.errors == ["ErrorDialog"]
 
 
@@ -141,19 +142,19 @@ def test_highlight_follows_the_canvas(main_window, open_dataset, make_dataset) -
     root = make_dataset(train=4, val=2, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    explorer = win._file_explorer
-    idx = win._dataset_index
+    explorer = win.file_explorer
+    idx = win.dataset.index
     assert explorer.current_path() == idx.train_entries[0].image_path, "first image on open"
 
-    win._navigate_next()
-    win._navigate_next()
+    win.nav.next()
+    win.nav.next()
     assert explorer.current_path() == idx.train_entries[2].image_path
-    win._navigate_prev()
+    win.nav.prev()
     assert explorer.current_path() == idx.train_entries[1].image_path
 
-    win._on_entry_selected(idx.val_entries[1])  # e.g. a click
+    win.nav.select_entry(idx.val_entries[1])  # e.g. a click
     assert explorer.current_path() == idx.val_entries[1].image_path
-    win._navigate_next()  # wraps within val
+    win.nav.next()  # wraps within val
     assert explorer.current_path() == idx.val_entries[0].image_path
     assert len(explorer._tree.selectionModel().selectedRows()) == 1
 
@@ -164,16 +165,16 @@ def test_highlight_expands_and_scrolls_to_the_row(
     root = make_dataset(train=40, val=2, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    qtbot.waitUntil(lambda: getattr(win, "_progress_dlg", None) is None)
-    explorer = win._file_explorer
+    qtbot.waitUntil(lambda: win.progress.dialog is None)
+    explorer = win.file_explorer
     tree, model = explorer._tree, explorer._model
     tree.setFixedHeight(120)  # a few rows visible
     qtbot.wait(10)
 
     train_group = model.index(0, 0)
     tree.collapse(train_group)
-    last = win._dataset_index.train_entries[-1]
-    win._on_entry_selected(last)
+    last = win.dataset.index.train_entries[-1]
+    win.nav.select_entry(last)
 
     assert tree.isExpanded(train_group), "the split is expanded again"
     mi = model.index_for_path(last.image_path)
@@ -186,18 +187,18 @@ def test_blocked_navigation_puts_the_highlight_back(
     root = make_dataset(train=3, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    explorer = win._file_explorer
-    idx = win._dataset_index
-    shown = win._current_entry
+    explorer = win.file_explorer
+    idx = win.dataset.index
+    shown = win.nav.current_entry
 
     # A click first selects the row, then asks the window to open it.
     target = idx.train_entries[2]
     explorer._tree.setCurrentIndex(explorer._model.index_for_path(target.image_path))
     assert explorer.current_path() == target.image_path
 
-    monkeypatch.setattr(win, "_autosave_current", lambda **_: False)  # bbox violations
-    win._on_entry_selected(target)
-    assert win._current_entry is shown
+    monkeypatch.setattr(win.session, "autosave_current", lambda **_: False)  # bbox violations
+    win.nav.select_entry(target)
+    assert win.nav.current_entry is shown
     assert explorer.current_path() == shown.image_path
 
 
@@ -205,7 +206,7 @@ def test_split_headers_are_not_selectable(main_window, open_dataset, make_datase
     root = make_dataset(train=2, val=1, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    explorer = win._file_explorer
+    explorer = win.file_explorer
     model, tree = explorer._model, explorer._tree
     group = model.index(1, 0)
     assert not model.flags(group) & Qt.ItemFlag.ItemIsSelectable
@@ -213,12 +214,12 @@ def test_split_headers_are_not_selectable(main_window, open_dataset, make_datase
     qtbot.mouseClick(
         tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(group).center()
     )
-    assert explorer.current_path() == win._current_entry.image_path, "header click keeps it"
+    assert explorer.current_path() == win.nav.current_entry.image_path, "header click keeps it"
 
     below = tree.viewport().rect().bottomLeft() + QPoint(5, -5)
     assert not tree.indexAt(below).isValid()
     qtbot.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=below)
-    assert explorer.current_path() == win._current_entry.image_path, "empty-space click keeps it"
+    assert explorer.current_path() == win.nav.current_entry.image_path, "empty-space click keeps it"
 
 
 def test_keyboard_in_the_tree_opens_the_image(
@@ -227,23 +228,23 @@ def test_keyboard_in_the_tree_opens_the_image(
     root = make_dataset(train=3, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    tree = win._file_explorer._tree
+    tree = win.file_explorer._tree
     tree.setFocus()
     qtbot.keyClick(tree, Qt.Key.Key_Down)
-    entries = win._dataset_index.train_entries
-    assert win._current_entry is entries[1]
-    assert win._file_explorer.current_path() == entries[1].image_path
+    entries = win.dataset.index.train_entries
+    assert win.nav.current_entry is entries[1]
+    assert win.file_explorer.current_path() == entries[1].image_path
 
 
 def test_click_opens_the_image(main_window, open_dataset, make_dataset, qtbot) -> None:
     root = make_dataset(train=3, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    explorer = win._file_explorer
-    target = win._dataset_index.train_entries[2]
+    explorer = win.file_explorer
+    target = win.dataset.index.train_entries[2]
     rect = explorer._tree.visualRect(explorer._model.index_for_path(target.image_path))
     qtbot.mouseClick(explorer._tree.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
-    assert win._current_entry is target
+    assert win.nav.current_entry is target
     assert explorer.current_path() == target.image_path
 
 
@@ -372,7 +373,7 @@ def test_filter_bar_applies_after_typing(main_window, open_dataset, make_dataset
     root = make_dataset(train=12, val=2, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    explorer = win._file_explorer
+    explorer = win.file_explorer
     qtbot.keyClicks(explorer._filter_edit, "img_01")
     assert explorer.filter.text == "", "debounced"
     qtbot.waitUntil(lambda: explorer.filter.text == "img_01", timeout=2000)
@@ -391,30 +392,30 @@ def test_arrow_keys_follow_the_filter(main_window, open_dataset, make_dataset) -
     root = make_dataset(train=6, val=2, yaml=BBOX_YAML, labels=labels)
     win = main_window
     open_dataset(win, root)
-    train = win._dataset_index.train_entries
-    explorer = win._file_explorer
-    assert win._current_entry is train[0]
+    train = win.dataset.index.train_entries
+    explorer = win.file_explorer
+    assert win.nav.current_entry is train[0]
 
     explorer.set_filter(ExplorerFilter(label="labelled"))
     assert explorer.current_path() is None, "img_000 is not listed"
-    win._navigate_next()
-    assert win._current_entry is train[1], "the first listed image after the current one"
-    win._navigate_next()
-    assert win._current_entry is train[3], "skips the unlabelled img_002"
-    win._navigate_next()
-    win._navigate_next()
-    assert win._current_entry is train[1], "wraps within the listed rows"
-    win._navigate_prev()
-    assert win._current_entry is train[4]
+    win.nav.next()
+    assert win.nav.current_entry is train[1], "the first listed image after the current one"
+    win.nav.next()
+    assert win.nav.current_entry is train[3], "skips the unlabelled img_002"
+    win.nav.next()
+    win.nav.next()
+    assert win.nav.current_entry is train[1], "wraps within the listed rows"
+    win.nav.prev()
+    assert win.nav.current_entry is train[4]
     assert explorer.current_path() == train[4].image_path
 
-    win._on_entry_selected(train[5])  # e.g. opened before the filter changed
-    win._navigate_prev()
-    assert win._current_entry is train[4], "the last listed image before it"
+    win.nav.select_entry(train[5])  # e.g. opened before the filter changed
+    win.nav.prev()
+    assert win.nav.current_entry is train[4], "the last listed image before it"
 
     explorer.set_filter(ExplorerFilter())
-    win._navigate_next()
-    assert win._current_entry is train[5], "unfiltered: every image again"
+    win.nav.next()
+    assert win.nav.current_entry is train[5], "unfiltered: every image again"
 
 
 def test_prefetch_window_follows_the_filter(
@@ -426,8 +427,12 @@ def test_prefetch_window_follows_the_filter(
     win = main_window
     open_dataset(win, root)
     asked: list[list[str]] = []
-    monkeypatch.setattr(win._canvas, "prefetch_paths", lambda paths: asked.append(list(paths)))
-    win._file_explorer.set_filter(ExplorerFilter(text="img_00"))  # img_000 .. img_009
+    monkeypatch.setattr(
+        win.canvas,
+        "prefetch_window",
+        lambda rows, pos, direction=0: asked.append([r.image_path for r in rows]),
+    )
+    win.file_explorer.set_filter(ExplorerFilter(text="img_00"))  # img_000 .. img_009
     assert asked, "re-planned when the filter changed"
     assert {Path(p).name for p in asked[-1]} <= {f"img_00{i}.jpg" for i in range(10)}
 
@@ -438,7 +443,7 @@ def test_enter_opens_the_first_match_and_esc_clears(
     root = make_dataset(train=8, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    explorer = win._file_explorer
+    explorer = win.file_explorer
     finished: list[int] = []
     explorer.filter_finished.connect(lambda: finished.append(1))
     edit = explorer._filter_edit
@@ -446,7 +451,7 @@ def test_enter_opens_the_first_match_and_esc_clears(
     explorer.focus_filter()
     qtbot.keyClicks(edit, "img_005")
     qtbot.keyClick(edit, Qt.Key.Key_Return)
-    assert Path(win._current_entry.image_path).name == "img_005.jpg"
+    assert Path(win.nav.current_entry.image_path).name == "img_005.jpg"
     assert finished == [1]
 
     qtbot.keyClick(edit, Qt.Key.Key_Escape)
@@ -465,7 +470,7 @@ def test_filter_survives_a_reload_but_not_another_dataset(
     other = make_dataset(train=3, yaml=BBOX_YAML)
     win = main_window
     open_dataset(win, root)
-    explorer = win._file_explorer
+    explorer = win.file_explorer
     explorer.set_filter(ExplorerFilter(text="img_00"))
     open_dataset(win, root)  # e.g. after a dataset operation
     assert explorer.filter.text == "img_00" and explorer._filter_edit.text() == "img_00"

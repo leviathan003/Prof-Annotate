@@ -280,6 +280,81 @@ def bench_index(root: Path, repeat: int = 3) -> dict:
 # ── GUI: open / nav / prefetch ────────────────────────────────────────────────
 
 
+class _App:
+    """The window's parts, whichever version of the app is running: since
+    plan 2.3 the window has controllers (`dataset`, `nav`) and a canvas with an
+    ImagePrefetcher; before, it all sat on the window and the canvas."""
+
+    def __init__(self, win) -> None:
+        self.win = win
+        self.new = hasattr(win, "dataset") and hasattr(win, "nav")
+        self.canvas = win.canvas if self.new else win._canvas
+        self.stats = win.stats_panel if self.new else win._stats_panel
+
+    @property
+    def index(self):
+        return self.win.dataset.index if self.new else self.win._dataset_index
+
+    @property
+    def current(self):
+        return self.win.nav.current_entry if self.new else self.win._current_entry
+
+    def start_load(self, root: Path) -> None:
+        if self.new:
+            self.win.dataset.start_index_load(root, flat=False, gen_yaml=False)
+        else:
+            self.win._start_index_load(root, flat=False, gen_yaml=False)
+
+    def show_index(self, gpos: int) -> None:
+        (self.win.nav.show_index if self.new else self.win._load_entry_by_index)(gpos)
+
+    def select(self, entry) -> None:
+        (self.win.nav.select_entry if self.new else self.win._on_entry_selected)(entry)
+
+    def next(self) -> None:
+        (self.win.nav.next if self.new else self.win._navigate_next)()
+
+    def prev(self) -> None:
+        (self.win.nav.prev if self.new else self.win._navigate_prev)()
+
+    # decoded-image cache
+    def cached(self, path: str) -> bool:
+        if self.new:
+            return self.canvas.prefetcher.is_cached(path)
+        cache = getattr(self.canvas, "_rgb_cache", None)
+        return cache is not None and path in cache
+
+    def decoding(self) -> bool:
+        if self.new:
+            return self.canvas.prefetcher.pending() > 0
+        return bool(getattr(self.canvas, "_inflight", None))
+
+    def planned_window(self, entry, half: int = 10) -> list[str] | None:
+        """The neighbours the app decided to decode around `entry` (new code),
+        or the old fixed ±`half` window. None if unknown."""
+        if self.new:
+            rank = self.canvas.prefetcher.frames.rank
+            return [p for p in rank if p != entry.image_path]
+        return None
+
+    def cache_mb(self) -> tuple[float | None, float | None]:
+        if self.new:
+            frames = self.canvas.prefetcher.frames
+            return round(frames.used / 2**20, 1), round(frames.budget / 2**20, 1)
+        cache = getattr(self.canvas, "_rgb_cache", None)
+        if cache is None:
+            return None, None
+        return round(cache._used / 2**20, 1), round(cache._budget / 2**20, 1)
+
+    def stub_canvas_io(self) -> list[str]:
+        """Replace the canvas load and prefetch calls with no-ops; returns
+        the attribute names to delete afterwards."""
+        names = ["load_entry", "prefetch_window" if self.new else "prefetch_paths"]
+        for name in names:
+            setattr(self.canvas, name, lambda *a, **k: None)
+        return names
+
+
 class _Gui:
     """One offscreen MainWindow with modal dialogs answered automatically."""
 
@@ -311,8 +386,9 @@ class _Gui:
 
         self.win = MainWindow()
         self.win.show()
+        self.a = _App(self.win)
         self.rendered: dict[str, float] = {}  # path -> perf_counter of last render
-        self.win._canvas.image_loaded.connect(
+        self.a.canvas.image_loaded.connect(
             lambda path, *_: self.rendered.__setitem__(path, perf_counter())
         )
 
@@ -346,14 +422,53 @@ class _Gui:
     # ── open ────────────────────────────────────────────────────────────────
 
     def open(self, root: Path, n: int, timeout_s: float) -> dict:
+        marks: dict[str, float] = {}
+        cleanup = self._tap_open(marks)
+        self.rendered.clear()
+        t0 = self._open_t0 = perf_counter()
+        try:
+            self.a.start_load(root)
+            self.wait_until(lambda: "complete" in marks, timeout_s, "index complete")
+            first_path = self.a.index.entries[0].image_path
+            self.wait_until(lambda: first_path in self.rendered, timeout_s, "first image")
+        finally:
+            cleanup()
+        return {
+            "first_chunk_ms": _ms(marks["first_chunk"] - t0),
+            "first_image_ms": _ms(self.rendered[first_path] - t0),
+            "complete_ms": _ms(marks["complete"] - t0),
+            "indexed": self.a.index.total,
+            "expected": n,
+        }
+
+    def _tap_open(self, marks: dict[str, float]):
+        """Record when the first chunk and the end of a load reach the GUI
+        thread. Returns a function that removes the taps."""
+        win = self.win
+        if self.a.new:
+            ds = win.dataset
+
+            def _grew(_total) -> None:
+                marks.setdefault("first_chunk", perf_counter())
+
+            def _done() -> None:
+                marks["complete"] = perf_counter()
+
+            ds.index_grew.connect(_grew)
+            ds.index_completed.connect(_done)
+
+            def _untap() -> None:
+                ds.index_grew.disconnect(_grew)
+                ds.index_completed.disconnect(_done)
+
+            return _untap
+
         from PySide6.QtCore import QObject, Slot
 
-        win = self.win
-        marks: dict[str, float] = {}
         cls = type(win)
-        # The window taps differ by version: since 2.1 the loader sends fresh
-        # chunks and a separate finished signal; before, one handler took
-        # (index, is_final).
+        # Before 2.3 the window's own handlers were tapped; since 2.1 the
+        # loader sends fresh chunks and a separate finished signal, before
+        # that one handler took (index, is_final).
         streamed_chunks = hasattr(cls, "_on_index_chunk")
 
         class _Tap(QObject):
@@ -387,23 +502,13 @@ class _Gui:
         )
         for name, slot in taps.items():
             setattr(win, name, slot)
-        self.rendered.clear()
-        t0 = self._open_t0 = perf_counter()
-        try:
-            win._start_index_load(root, flat=False, gen_yaml=False)
-            self.wait_until(lambda: "complete" in marks, timeout_s, "index complete")
-            first_path = win._dataset_index.entries[0].image_path
-            self.wait_until(lambda: first_path in self.rendered, timeout_s, "first image")
-        finally:
+
+        def _untap_old() -> None:
             for name in taps:
                 delattr(win, name)
-        return {
-            "first_chunk_ms": _ms(marks["first_chunk"] - t0),
-            "first_image_ms": _ms(self.rendered[first_path] - t0),
-            "complete_ms": _ms(marks["complete"] - t0),
-            "indexed": win._dataset_index.total,
-            "expected": n,
-        }
+            self._tap_keepalive = tap
+
+        return _untap_old
 
     def settle(self, timeout_s: float = 120) -> float | None:
         """Let the background work an open starts finish before measuring:
@@ -414,9 +519,8 @@ class _Gui:
         per-class counts were complete. Older code re-read every label on a
         debounce timer; that rescan is fired now and its duration returned.
         None if there was nothing to measure."""
-        canvas = self.win._canvas
-        stats = self.win._stats_panel
-        idx = self.win._dataset_index
+        stats = self.a.stats
+        idx = self.a.index
 
         def _scan_idle() -> bool:
             return getattr(stats, "_thread", None) is None
@@ -430,7 +534,7 @@ class _Gui:
                 return bool(done)
 
             self.wait_until(
-                lambda: _classes_done() and not getattr(canvas, "_inflight", None),
+                lambda: _classes_done() and not self.a.decoding(),
                 timeout_s,
                 "class counts and image decodes",
             )
@@ -438,7 +542,7 @@ class _Gui:
             return _ms(done[0] - self._open_t0)
 
         self.wait_until(
-            lambda: _scan_idle() and not getattr(canvas, "_inflight", None),
+            lambda: _scan_idle() and not self.a.decoding(),
             timeout_s,
             "background work to finish",
         )
@@ -457,7 +561,7 @@ class _Gui:
 
     def positions(self) -> dict[str, int]:
         """Global positions to probe: an O(N) scan costs more further in."""
-        idx = self.win._dataset_index
+        idx = self.a.index
         n_train, total = len(idx.train_entries), idx.total
         # Each probe steps between p and p+1, so p+1 must stay in the split.
         pos = {
@@ -472,66 +576,62 @@ class _Gui:
     # ── nav bookkeeping ─────────────────────────────────────────────────────
 
     def bench_nav(self, steps: int) -> dict:
-        """Per-step cost of _navigate_next/_navigate_prev and an explorer
-        click, with the canvas load and prefetch stubbed out."""
-        win = self.win
-        canvas = win._canvas
-        canvas.load_entry = lambda *a, **k: None
-        canvas.prefetch_paths = lambda paths: None
+        """Per-step cost of next/previous and an explorer click, with the
+        canvas load and prefetch stubbed out."""
+        a = self.a
+        stubbed = a.stub_canvas_io()
         out: dict[str, dict] = {}
         try:
-            entries = win._dataset_index.entries
+            entries = a.index.entries
             for name, gpos in self.positions().items():
-                win._load_entry_by_index(gpos)
+                a.show_index(gpos)
                 nxt, prv, sel = [], [], []
                 # Alternate so every sample stays at this position (a run of
                 # `next` from near the end would wrap to the cheap start).
                 for _ in range(steps):
                     t0 = perf_counter()
-                    win._navigate_next()
+                    a.next()
                     nxt.append(_ms(perf_counter() - t0))
                     t0 = perf_counter()
-                    win._navigate_prev()
+                    a.prev()
                     prv.append(_ms(perf_counter() - t0))
-                assert win._current_entry is entries[gpos]
+                assert a.current is entries[gpos]
                 for k in range(steps):
                     entry = entries[gpos + (1 if k % 2 == 0 else 0)]
                     t0 = perf_counter()
-                    win._on_entry_selected(entry)
+                    a.select(entry)
                     sel.append(_ms(perf_counter() - t0))
-                assert win._current_entry is entries[gpos + (1 if (steps - 1) % 2 == 0 else 0)]
+                assert a.current is entries[gpos + (1 if (steps - 1) % 2 == 0 else 0)]
                 out[name] = {
                     "next": _summary(nxt),
                     "prev": _summary(prv),
                     "select": _summary(sel),
                 }
         finally:
-            del canvas.load_entry
-            del canvas.prefetch_paths
+            for attr in stubbed:
+                delattr(a.canvas, attr)
         return out
 
     # ── prefetch ────────────────────────────────────────────────────────────
 
     def _window_paths(self, entry, half: int = 10) -> list[str]:
-        idx = self.win._dataset_index
+        planned = self.a.planned_window(entry, half)
+        if planned is not None:
+            return planned
+        idx = self.a.index
         split = idx.train_entries if entry.split == "train" else idx.val_entries
         pos = self._split_pos[entry.image_path]
         n = len(split)
         return [split[(pos + d) % n].image_path for d in range(-half, half + 1) if d]
 
     def bench_prefetch(self, steps: int, misses: int, timeout_s: float = 30) -> dict:
-        win = self.win
-        canvas = win._canvas
-        idx = win._dataset_index
+        a = self.a
+        idx = a.index
         self._split_pos = {}
         for split in (idx.train_entries, idx.val_entries):
             for i, e in enumerate(split):
                 self._split_pos[e.image_path] = i
         entries = idx.entries
-
-        def _cached(path: str) -> bool:
-            cache = getattr(canvas, "_rgb_cache", None)
-            return cache is not None and path in cache
 
         def _show(entry, action) -> float:
             path = entry.image_path
@@ -542,18 +642,19 @@ class _Gui:
             return _ms(self.rendered[path] - t0)
 
         # Misses: jump to an image far from anything decoded so far.
-        miss_ms, fill_ms, fill_complete = [], [], 0
+        miss_ms, fill_ms, fill_complete, window_sizes = [], [], 0, []
         stride = max(1, len(entries) // (misses + 1))
         for k in range(misses):
             entry = entries[min(len(entries) - 1, (k + 1) * stride)]
-            if _cached(entry.image_path):
+            if a.cached(entry.image_path):
                 continue
             self.settle(timeout_s)
             t_nav = perf_counter()
-            miss_ms.append(_show(entry, lambda e=entry: win._on_entry_selected(e)))
+            miss_ms.append(_show(entry, lambda e=entry: a.select(e)))
             window = self._window_paths(entry)
+            window_sizes.append(len(window))
             try:
-                self.wait_until(lambda w=window: all(_cached(p) for p in w), 5, "window fill")
+                self.wait_until(lambda w=window: all(a.cached(p) for p in w), 5, "window fill")
                 fill_ms.append(_ms(perf_counter() - t_nav))
                 fill_complete += 1
             except TimeoutError:
@@ -562,20 +663,20 @@ class _Gui:
         # Hits: step forward once the next image is decoded (or after 3 s).
         hit_ms, step_miss_ms = [], []
         start = entries[len(idx.train_entries) // 3]
-        win._on_entry_selected(start)
+        a.select(start)
         for _ in range(steps):
-            cur = win._current_entry
+            cur = a.current
             split = idx.train_entries if cur.split == "train" else idx.val_entries
             nxt = split[(self._split_pos[cur.image_path] + 1) % len(split)]
             try:
-                self.wait_until(lambda p=nxt.image_path: _cached(p), 3, "next image prefetched")
+                self.wait_until(lambda p=nxt.image_path: a.cached(p), 3, "next image prefetched")
             except TimeoutError:
                 pass
-            was_cached = _cached(nxt.image_path)
-            (hit_ms if was_cached else step_miss_ms).append(_show(nxt, win._navigate_next))
+            was_cached = a.cached(nxt.image_path)
+            (hit_ms if was_cached else step_miss_ms).append(_show(nxt, a.next))
         self.settle(timeout_s)
 
-        cache = getattr(canvas, "_rgb_cache", None)
+        used_mb, budget_mb = a.cache_mb()
         return {
             "display_hit": _summary(hit_ms),
             "hit_rate": round(len(hit_ms) / steps, 3) if steps else None,
@@ -583,8 +684,9 @@ class _Gui:
             "display_miss": _summary(miss_ms),
             "window_fill": _summary(fill_ms),
             "window_fill_completed": f"{fill_complete}/{len(miss_ms)}",
-            "rgb_cache_mb": round(cache._used / 2**20, 1) if cache else None,
-            "rgb_cache_budget_mb": round(cache._budget / 2**20, 1) if cache else None,
+            "window_size": max(window_sizes) if window_sizes else None,
+            "rgb_cache_mb": used_mb,
+            "rgb_cache_budget_mb": budget_mb,
         }
 
 
@@ -689,7 +791,8 @@ def print_report(res: dict) -> None:
         f"prefetch hit display {_fmt(p['display_hit'])} ms (p95 {_fmt(p['display_hit'], 'p95_ms')}, "
         f"hit rate {p['hit_rate']}, next-not-ready {_fmt(p['display_step_miss'])} ms) | "
         f"jump (miss) display {_fmt(p['display_miss'])} ms | "
-        f"window fill {_fmt(p['window_fill'])} ms ({p['window_fill_completed']})"
+        f"window fill {_fmt(p['window_fill'])} ms ({p['window_fill_completed']}, "
+        f"{p.get('window_size') or 20} images)"
     )
     m = gui["memory"]
     print(

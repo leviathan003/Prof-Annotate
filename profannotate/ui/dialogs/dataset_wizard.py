@@ -905,8 +905,9 @@ class DatasetWizard(QDialog):
         self._goto(self._PAGE_CONFIRM)
 
     def _start_execution(self) -> None:
+        from profannotate.ui.workers import start_worker
+
         self._goto(self._PAGE_EXEC)
-        self._thread = QThread()
         self._worker = _DatasetWorker(
             sources=self._sources,
             source_infos=self._source_infos,
@@ -917,14 +918,10 @@ class DatasetWizard(QDialog):
             modalities=self._modalities,
             selected_kpt_names=self._selected_kpt_names,
         )
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
         self._worker.log_line.connect(self._on_log)
         self._worker.finished.connect(self._on_finished)
-        self._worker.finished.connect(self._thread.quit)
-        self._thread.finished.connect(self._thread.deleteLater)
         self._log_labels: dict[str, QLabel] = {}
-        self._thread.start()
+        self._thread = start_worker(self._worker)
 
     def _on_log(self, message: str, state: str) -> None:
         if message not in self._log_labels:

@@ -9,9 +9,11 @@ after a bulk keypoint removal restored nothing.
 from __future__ import annotations
 
 import ast
+import time
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import Qt
 
 import profannotate
 
@@ -41,7 +43,7 @@ def test_no_signal_dict_declarations() -> None:
 def test_class_batches_survive_the_loader_signal(qapp, make_dataset) -> None:
     """The loader sends the histograms the index cache lacked as a list of
     (entry, histogram) through Signal(int, object)."""
-    from profannotate.ui.main_window import _DatasetIndexLoader
+    from profannotate.ui.controllers.index_loader import DatasetIndexLoader as _DatasetIndexLoader
 
     root = make_dataset(
         train=3,
@@ -79,3 +81,45 @@ def test_bulk_kpt_edit_undo_payload_survives(qapp, make_dataset) -> None:
     assert originals[lbl] == line, "pre-edit label kept for undo"
     assert root / "data.yaml" in originals
     assert lbl.read_text(encoding="utf-8") != line
+
+
+def test_loader_merges_chunks_after_the_first(qapp, make_dataset, monkeypatch) -> None:
+    """The first chunk goes at once (first image on screen early); later scan
+    steps are merged so the GUI thread takes a few large inserts, not one
+    per 2000 entries (each one relaid out the whole tree)."""
+    from profannotate.ui.controllers.index_loader import DatasetIndexLoader
+
+    monkeypatch.setattr(DatasetIndexLoader, "chunk_size", 2)
+    monkeypatch.setattr(DatasetIndexLoader, "batch_interval", 60.0)
+    root = make_dataset(train=9)
+    worker = DatasetIndexLoader(root, gen=1)
+    sizes: list[int] = []
+    worker.chunk_ready.connect(lambda gen, chunk: sizes.append(len(chunk)))
+    worker.run()
+    assert sizes == [2, 7]
+
+
+def test_paced_loader_waits_for_the_first_chunk_to_be_taken(qapp, make_dataset, monkeypatch) -> None:
+    """With pace_first_chunk() the scan holds after the first chunk until the
+    GUI says it has it (the first image renders without GIL contention)."""
+    import threading
+
+    from profannotate.ui.controllers.index_loader import DatasetIndexLoader
+
+    monkeypatch.setattr(DatasetIndexLoader, "chunk_size", 2)
+    monkeypatch.setattr(DatasetIndexLoader, "batch_interval", 0)
+    root = make_dataset(train=6)
+    worker = DatasetIndexLoader(root, gen=1)
+    worker.pace_first_chunk(timeout=5)
+    sizes: list[int] = []
+    worker.chunk_ready.connect(lambda gen, chunk: sizes.append(len(chunk)), Qt.ConnectionType.DirectConnection)
+    thread = threading.Thread(target=worker.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 2
+    while not sizes and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.15)
+    assert sizes == [2], "held after the first chunk"
+    worker.first_chunk_taken()
+    thread.join(5)
+    assert sizes == [2, 2, 2]

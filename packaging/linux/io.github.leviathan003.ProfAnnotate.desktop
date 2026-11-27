@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Prof Annotate
+GenericName=Image Annotation Tool
+Comment=Annotate bounding boxes, keypoints and masks for YOLO datasets
+Exec=@EXEC@
+TryExec=@TRYEXEC@
+Icon=io.github.leviathan003.ProfAnnotate
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.leviathan003.ProfAnnotate
+Categories=Graphics;Science;Development;
+Keywords=annotation;annotate;label;labeling;yolo;pose;keypoints;segmentation;bounding box;dataset;
+X-ProfAnnotate-Version=@VERSION@

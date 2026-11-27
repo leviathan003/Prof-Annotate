@@ -4,7 +4,7 @@
 
 Prof Annotate is a terminal style software made with PySide6, for making a easier approach to data annotation for human datasets. Currently focused on human only datasets, working with detection, pose and segmentation, I plan to add more features and support for other datasets as well. The focus point arises as the auto-annotation model (a custom YOLO11 whole-body seg-pose model) is primarily trained on human datasets, therefore can only auto annotate human images but with some caveats in accuracy due to its lightweight nature. However if the user wishes they can manually annotate any image according to their use case for detection, classification and segmentation, for pose there are 133 whole-body keypoints (COCO-WholeBody: body, face, hands and feet) that are made with human pose kpts in mind, they will be subject to improvement in upcoming updates. 
 
-Releases ship two portable, CPU-only downloads: a single Linux x86_64 binary (`ProfAnnotate-linux-x86_64`, any distro with glibc ≥ 2.28 — Hyprland, KDE, GNOME or X11) and a single Windows executable. No GPU, drivers or installation needed.
+Releases ship two portable, CPU-only downloads: a single Linux x86_64 binary (`ProfAnnotate-linux-x86_64`, any distro with glibc ≥ 2.28 — Hyprland, KDE, GNOME or X11) and a single Windows executable. No GPU, drivers or installation needed. On its first run the Linux binary adds itself to the application menu with its icon (see [docs/SETUP.md](docs/SETUP.md)).
 
 **Windows:** the prebuilt portable `ProfAnnotate-windows-x64.exe` is published in the Releases section — just download and run. Both binaries are built automatically via GitHub Actions; to build one locally see [Building the binaries](#building-the-binaries).
 
@@ -111,18 +111,22 @@ profannotate/
 ├── docs/                   Detailed documentations on software
 ├── scripts/
 │   └── setup.sh
-├── assets/                 Fonts, icons, QSS theme
+├── assets/                 Fonts, icons (SVG master + PNGs), QSS theme
 ├── models/                 ONNX model (wb_s_full100_best.onnx)
+├── packaging/linux/        .desktop template (menu entry + icon on Linux)
 ├── profannotate/
-│   ├── config/             constants, shortcuts, skeleton
+│   ├── config/             constants, shortcut registry, skeleton
 │   ├── core/
 │   │   ├── annotation/     models, parser, writer, undo
 │   │   ├── dataset/        loader, validator, yaml_handler, wizard worker
 │   │   ├── inference/      ONNX engine, postprocess, filter
 │   │   ├── git/            read-only git log reader
 │   │   └── recovery/       autosave / session restore
+│   ├── utils/              settings, per-user paths, desktop integration
 │   └── ui/
-│       ├── main_window.py
+│       ├── main_window.py  builds the panels and wires the controllers
+│       ├── controllers/    dataset, navigation, session, inference, layout
+│       ├── workers.py      background threads and their shutdown
 │       ├── tutorial.py
 │       ├── prof_annotate.py
 │       ├── prof_watcher.py

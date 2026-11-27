@@ -87,8 +87,10 @@ def test_linux_args_embed_icon_and_assets(nb, icons, monkeypatch) -> None:
     args = nb.nuitka_args(icons, "ProfAnnotate-linux-x86_64")
     assert "--onefile" in args
     assert f"--linux-app-icon={icons['png']}" in args
-    assert any(a.startswith("--include-data-dir=") and a.endswith("=icons") for a in args)
+    assert any(a.endswith("=assets") for a in args), "assets/icons travel in the binary"
     assert any(a.endswith("=models") for a in args)
+    desktop = [a for a in args if a.startswith("--include-data-files=") and ".desktop=" in a]
+    assert desktop and desktop[0].endswith(f"=packaging/linux/{nb.read_constant('APP_ID')}.desktop")
     assert not any(a.startswith("--windows-") for a in args)
 
 
@@ -124,3 +126,21 @@ def test_built_binaries_are_gitignored() -> None:
     assert "/ProfAnnotate-linux-*" in gi
     assert "*.exe" in gi
     assert "build/icons/" in gi
+
+
+def test_runtime_icons_and_desktop_template_are_committed(nb) -> None:
+    from PIL import Image
+
+    icons = ROOT / "assets" / "icons"
+    assert (icons / "profannotate.svg").is_file(), "the icon master"
+    for size in (16, 24, 32, 48, 64, 128, 256, 512):
+        with Image.open(icons / f"profannotate-{size}.png") as im:
+            assert im.size == (size, size)
+    assert nb.desktop_template().is_file()
+
+
+def test_icons_come_from_the_svg_only() -> None:
+    src = (BUILD / "make_icons.py").read_text(encoding="utf-8")
+    assert "ImageDraw" not in src, "no Pillow-drawn placeholder icon"
+    for script in ("build_linux.sh", "build_windows.py", "nuitka_build.py"):
+        assert "ImageDraw" not in (BUILD / script).read_text(encoding="utf-8")

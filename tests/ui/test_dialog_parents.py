@@ -105,6 +105,7 @@ def _factories(tmp: Path) -> dict:
         "ModalityPrompt": lambda: DIALOGS["ModalityPrompt"]("Title"),
         "AutoAnnotatePrompt": lambda: DIALOGS["AutoAnnotatePrompt"](),
         "DatasetWizard": lambda: DIALOGS["DatasetWizard"]([tmp], tmp.parent),
+        "SettingsDialog": lambda: DIALOGS["SettingsDialog"](),
     }
 
 
@@ -142,7 +143,7 @@ def test_delete_prompt_is_parented(main_window, open_dataset, make_dataset, monk
     root = make_dataset(train=1, yaml=BBOX_YAML, labels={"train/img_000": "0 0.5 0.5 0.4 0.4\n"})
     win = main_window
     open_dataset(win, root)
-    canvas = win._canvas
+    canvas = win.canvas
     assert len(canvas._annotations.instances) == 1
 
     seen: list = []
@@ -192,13 +193,13 @@ def test_closed_progress_dialogs_are_deleted(
 
     root = make_dataset(train=2, yaml=BBOX_YAML)
     made: list = []
-    real = main_window._make_progress_dialog
+    real = main_window.progress.open
 
     def _spy(**kw):
         made.append(real(**kw))
         return made[-1]
 
-    main_window._make_progress_dialog = _spy
+    main_window.progress.open = _spy
     open_dataset(main_window, root)
     open_dataset(main_window, root)
     assert len(made) == 2

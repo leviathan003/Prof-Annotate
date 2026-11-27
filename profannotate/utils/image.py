@@ -92,15 +92,6 @@ def image_dimensions(path: str | Path) -> Optional[tuple[int, int]]:
         return None
 
 
-def numpy_to_qpixmap(arr: np.ndarray):
-    """RGB (H,W,3) uint8 → QPixmap. Call from UI thread only."""
-    from PySide6.QtGui import QImage, QPixmap
-
-    h, w, ch = arr.shape
-    qimg = QImage(arr.data, w, h, ch * w, QImage.Format.Format_RGB888)
-    return QPixmap.fromImage(qimg)
-
-
 def derive_label_path(image_path: str | Path) -> Path:
     image_path = Path(image_path)
     parts = list(image_path.parts)

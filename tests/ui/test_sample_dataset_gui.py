@@ -17,12 +17,12 @@ def _lines(label: str | Path) -> list[str]:
 @pytest.fixture
 def opened(main_window, sample_dataset, qtbot, dialogs):
     win = main_window
-    win._open_dataset(sample_dataset)
+    win.dataset.open_dataset(sample_dataset)
     qtbot.waitUntil(
         lambda: (
-            getattr(win, "_progress_dlg", None) is None
-            and win._canvas.image_path is not None
-            and win._dataset_index is not None
+            win.progress.dialog is None
+            and win.canvas.image_path is not None
+            and win.dataset.index is not None
         ),
         timeout=5000,
     )
@@ -30,41 +30,49 @@ def opened(main_window, sample_dataset, qtbot, dialogs):
 
 
 def _wait_shown(win, qtbot) -> None:
-    qtbot.waitUntil(lambda: win._canvas.image_path == win._current_entry.image_path, timeout=3000)
+    # During a reload the new index exists before its first chunk: no image
+    # is current until then.
+    qtbot.waitUntil(
+        lambda: (
+            win.nav.current_entry is not None
+            and win.canvas.image_path == win.nav.current_entry.image_path
+        ),
+        timeout=3000,
+    )
 
 
 def test_opens_without_prompts(opened, dialogs) -> None:
     assert dialogs.errors == [] and dialogs.confirms == []
-    assert opened._dataset_index.num_keypoints == 19
+    assert opened.dataset.index.num_keypoints == 19
 
 
 def test_walk_every_image(opened, qtbot) -> None:
     win = opened
     seen = []
-    for _ in range(len(win._dataset_index.train_entries)):
+    for _ in range(len(win.dataset.index.train_entries)):
         _wait_shown(win, qtbot)
-        ann = win._canvas._annotations
-        assert len(ann.instances) == len(_lines(win._current_entry.label_path))
+        ann = win.canvas._annotations
+        assert len(ann.instances) == len(_lines(win.nav.current_entry.label_path))
         assert all(len(i.keypoints) == 19 and i.mask is None for i in ann.instances)
         seen.append(Path(ann.image_path).name)
-        win._navigate_next()
+        win.nav.next()
     assert seen == [f"train_{i:03d}.jpg" for i in range(1, 9)]
     _wait_shown(win, qtbot)
-    assert Path(win._canvas.image_path).name == "train_001.jpg", "wraps within the split"
+    assert Path(win.canvas.image_path).name == "train_001.jpg", "wraps within the split"
 
 
 def test_class_distribution_reaches_stats_panel(opened, qtbot) -> None:
-    idx = opened._dataset_index
+    idx = opened.dataset.index
     qtbot.waitUntil(lambda: idx.classes_pending == 0, timeout=8000)
     assert idx.class_counts() == {0: (99, 10)}  # 99 persons in all 10 images
-    qtbot.waitUntil(lambda: "0 person" in opened._stats_panel._rows, timeout=3000)
-    assert opened._stats_panel._rows["0 person"].text() == "99  ·  10 img"
+    qtbot.waitUntil(lambda: "0 person" in opened.stats_panel._rows, timeout=3000)
+    assert opened.stats_panel._rows["0 person"].text() == "99  ·  10 img"
 
 
 def test_keypoint_edit_autosaves_only_that_point(opened, qtbot) -> None:
     win = opened
     _wait_shown(win, qtbot)
-    canvas = win._canvas
+    canvas = win.canvas
     ann = canvas._annotations
     label = Path(ann.label_path)
     before = [[float(v) for v in ln.split()] for ln in _lines(label)]
@@ -73,7 +81,7 @@ def test_keypoint_edit_autosaves_only_that_point(opened, qtbot) -> None:
     canvas._undo.push(ann)
     inst.keypoints[k].x += 0.001
     canvas._mark_dirty()
-    win._navigate_next()
+    win.nav.next()
     after = [[float(v) for v in ln.split()] for ln in _lines(label)]
     expected = [row[:] for row in before]
     expected[0][5 + 3 * k] += 0.001
@@ -88,34 +96,34 @@ def test_bulk_kpt_removal_undo_restores_files_and_layout(opened, qtbot) -> None:
     from profannotate.ui.dialogs.kpt_bulk_edit_dialog import _BulkKptWorker
 
     win = opened
-    root = win._dataset_root
+    root = win.dataset.root
     snapshot = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
     got: list = []
-    worker = _BulkKptWorker(root, {0, 1, 2, 3, 4}, win._dataset_index.active_keypoint_names)
-    worker.finished.connect(win._on_bulk_kpt_done)
+    worker = _BulkKptWorker(root, {0, 1, 2, 3, 4}, win.dataset.index.active_keypoint_names)
+    worker.finished.connect(win.dataset._on_bulk_kpt_done)
     worker.finished.connect(got.append)
     worker.run()
     assert len(got[0]) == 11, "10 labels + data.yaml backed up"
     qtbot.waitUntil(
-        lambda: win._dataset_index is not None and win._dataset_index.num_keypoints == 14,
+        lambda: win.dataset.index is not None and win.dataset.index.num_keypoints == 14,
         timeout=5000,
     )
     _wait_shown(win, qtbot)
 
-    win._on_global_undo()
+    win.session.undo()
     assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == snapshot
     qtbot.waitUntil(
-        lambda: win._dataset_index is not None and win._dataset_index.num_keypoints == 19,
+        lambda: win.dataset.index is not None and win.dataset.index.num_keypoints == 19,
         timeout=5000,
     )
     for _ in range(3):
         _wait_shown(win, qtbot)
-        assert win._canvas._num_keypoints == 19
+        assert win.canvas.num_keypoints == 19
         assert all(
-            len(i.keypoints) == 19 and i.mask is None for i in win._canvas._annotations.instances
+            len(i.keypoints) == 19 and i.mask is None for i in win.canvas._annotations.instances
         )
-        win._navigate_next()
+        win.nav.next()
 
 
 def test_first_image_uses_the_dataset_keypoint_count(
@@ -143,16 +151,16 @@ def test_first_image_uses_the_dataset_keypoint_count(
     monkeypatch.setattr(DatasetScan, "chunks", _paused)
     win = main_window
     seen: list[int] = []
-    real_load = win._canvas.load_entry
+    real_load = win.canvas.load_entry
 
     def _record(entry, *, num_keypoints, **kw):
         seen.append(num_keypoints)
         first_load.set()
         return real_load(entry, num_keypoints=num_keypoints, **kw)
 
-    win._canvas.load_entry = _record
-    win._open_dataset(sample_dataset)
+    win.canvas.load_entry = _record
+    win.dataset.open_dataset(sample_dataset)
     qtbot.waitUntil(
-        lambda: getattr(win, "_progress_dlg", None) is None and bool(seen), timeout=8000
+        lambda: win.progress.dialog is None and bool(seen), timeout=8000
     )
     assert seen[0] == 19

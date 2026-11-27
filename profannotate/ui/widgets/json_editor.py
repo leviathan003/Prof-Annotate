@@ -90,6 +90,15 @@ class JsonEditor(QFrame):
         if self._selected_idx is not None:
             self._refresh_display(force=False)
 
+    def selected_index(self) -> Optional[int]:
+        """The instance shown, None when nothing is selected."""
+        return self._selected_idx
+
+    def refresh(self) -> None:
+        """Re-render the selected instance (after a save)."""
+        if self._selected_idx is not None:
+            self._refresh_display(force=True)
+
     def clear_selection(self) -> None:
         self._selected_idx = None
         self._suppress_update = True

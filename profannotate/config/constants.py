@@ -15,7 +15,7 @@ else:
     _PACKAGE_ROOT = Path(__file__).resolve().parent.parent.parent
 
 APP_NAME = "Prof Annotate"
-APP_VERSION = "1.1.0"
+APP_VERSION = "2.0.0-beta.1"
 # Reverse-DNS application id. Must match, everywhere and exactly: the .desktop
 # file name, StartupWMClass, the Wayland app_id (QGuiApplication
 # .setDesktopFileName), the hicolor icon name, AppStream metainfo, the Flatpak
@@ -30,11 +30,9 @@ FONTS_DIR = ASSETS_DIR / "fonts"
 ICONS_DIR = ASSETS_DIR / "icons"
 STYLES_DIR = ASSETS_DIR / "styles"
 MODELS_DIR = _PACKAGE_ROOT / "models"
+PACKAGING_DIR = _PACKAGE_ROOT / "packaging"  # the Linux .desktop template
 
-APP_CACHE_DIR = Path.home() / ".profannotate"
-SESSION_CACHE_DIR = APP_CACHE_DIR / "sessions"
-PREFS_FILE = APP_CACHE_DIR / "preferences.json"
-LAYOUT_FILE = APP_CACHE_DIR / "layout.json"
+# Per-user settings, sessions, logs and caches: see utils/paths.py.
 
 ONNX_MODEL_FILENAME = "wb_s_full100_best.onnx"
 ONNX_MODEL_PATH = MODELS_DIR / ONNX_MODEL_FILENAME

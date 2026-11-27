@@ -25,13 +25,13 @@ BOX = ".5 .5 .2 .2"
 
 
 def _settled(win, qtbot) -> None:
-    panel = win._stats_panel
+    panel = win.stats_panel
     qtbot.waitUntil(
         lambda: (
-            getattr(win, "_progress_dlg", None) is None
-            and win._dataset_index is not None
-            and win._dataset_index.classes_pending == 0
-            and not win._loaders
+            win.progress.dialog is None
+            and win.dataset.index is not None
+            and win.dataset.index.classes_pending == 0
+            and not win.dataset._loaders
             and not panel._render_timer.isActive()
         ),
         timeout=5000,
@@ -39,7 +39,7 @@ def _settled(win, qtbot) -> None:
 
 
 def _value(win, key: str) -> str:
-    return win._stats_panel._rows[key].text()
+    return win.stats_panel._rows[key].text()
 
 
 @pytest.fixture
@@ -63,10 +63,10 @@ def test_rows_per_class(main_window, open_dataset, ds, qtbot) -> None:
     assert _value(win, "0 person") == "3  ·  2 img"
     assert _value(win, "1 car") == "2  ·  2 img"
     assert _value(win, "2 bike") == "0  ·  0 img", "declared but unused classes still show"
-    undeclared = win._stats_panel._rows["7 (not in data.yaml)"]
+    undeclared = win.stats_panel._rows["7 (not in data.yaml)"]
     assert undeclared.text() == "1  ·  1 img"
     assert undeclared.objectName() == "stat_value_red"
-    assert "2 instance(s) in 2 of 4 image(s)" in win._stats_panel._rows["1 car"].toolTip()
+    assert "2 instance(s) in 2 of 4 image(s)" in win.stats_panel._rows["1 car"].toolTip()
     assert _value(win, "CLASSES") == "", "no progress shown once every label is read"
 
 
@@ -79,15 +79,15 @@ def test_save_updates_counts_without_a_rescan(
     reads: list[str] = []
     monkeypatch.setattr(index_cache, "read_label_classes", lambda p: reads.append(p) or ())
 
-    canvas = win._canvas
+    canvas = win.canvas
     assert Path(canvas.image_path).name == "img_000.jpg"
     canvas._undo.push(canvas._annotations)
     canvas._annotations.add_instance(Annotation(2, bbox=BBox(0.5, 0.5, 0.4, 0.4)))
     canvas._mark_dirty()
-    win._navigate_next()  # autosaves img_000: 0,0,1 + 2
+    win.nav.next()  # autosaves img_000: 0,0,1 + 2
 
     assert _value(win, "2 bike") == "1  ·  1 img", "updated at once"
-    assert not win._loaders and reads == [], "no label was re-read"
+    assert not win.dataset._loaders and reads == [], "no label was re-read"
 
 
 def test_unlabelled_images_are_never_opened(
@@ -100,7 +100,7 @@ def test_unlabelled_images_are_never_opened(
     open_dataset(win, ds)
     _settled(win, qtbot)
     assert sorted(Path(p).name for p in reads) == ["img_000.txt", "img_000.txt", "img_001.txt"]
-    assert win._dataset_index.total == 4
+    assert win.dataset.index.total == 4
 
 
 def test_renamed_class_in_data_yaml(main_window, open_dataset, ds, qtbot) -> None:
@@ -112,9 +112,9 @@ def test_renamed_class_in_data_yaml(main_window, open_dataset, ds, qtbot) -> Non
     data = load_yaml(ds)
     data["names"] = ["human", "car", "bike"]
     save_yaml(ds, data)
-    win._yaml_editor.yaml_saved.emit("")
+    win.yaml_editor.yaml_saved.emit("")
     assert _value(win, "0 human") == "3  ·  2 img"
-    assert "0 person" not in win._stats_panel._rows
+    assert "0 person" not in win.stats_panel._rows
 
 
 def test_counts_do_not_bleed_across_datasets(
@@ -130,7 +130,7 @@ def test_counts_do_not_bleed_across_datasets(
     )
     open_dataset(win, other)
     _settled(win, qtbot)
-    rows = win._stats_panel._rows
+    rows = win.stats_panel._rows
     assert _value(win, "0 dog") == "1  ·  1 img"
     assert not any(k.startswith(("1 ", "7 ")) for k in rows)
 
@@ -140,15 +140,16 @@ def test_counts_follow_a_streaming_open(
 ) -> None:
     """The dataset arrives in several chunks; every labelled image's classes
     are read once the last one is in."""
-    from profannotate.ui.main_window import _DatasetIndexLoader
+    from profannotate.ui.controllers.index_loader import DatasetIndexLoader as _DatasetIndexLoader
 
     monkeypatch.setattr(_DatasetIndexLoader, "chunk_size", 2)
+    monkeypatch.setattr(_DatasetIndexLoader, "batch_interval", 0)
     labels = {f"train/img_{i:03d}": f"{i % 2} {BOX}\n" for i in range(9)}
     root = make_dataset(train=9, yaml={"names": ["a", "b"], "kpt_shape": [0, 3]}, labels=labels)
     win = main_window
     open_dataset(win, root)
     _settled(win, qtbot)
-    assert win._dataset_index.class_counts() == {0: (5, 5), 1: (4, 4)}
+    assert win.dataset.index.class_counts() == {0: (5, 5), 1: (4, 4)}
     assert _value(win, "0 a") == "5  ·  5 img"
 
 
@@ -162,10 +163,10 @@ def test_reopen_reads_no_labels(main_window, open_dataset, ds, qtbot, monkeypatc
     reads: list[str] = []
     real = index_cache.read_label_classes
     monkeypatch.setattr(index_cache, "read_label_classes", lambda p: reads.append(p) or real(p))
-    first = win._dataset_index
+    first = win.dataset.index
     open_dataset(win, ds)
     _settled(win, qtbot)
-    assert win._dataset_index is not first, "a fresh load"
+    assert win.dataset.index is not first, "a fresh load"
     assert reads == []
     assert _value(win, "0 person") == "3  ·  2 img"
     assert _value(win, "7 (not in data.yaml)") == "1  ·  1 img"
@@ -174,7 +175,7 @@ def test_reopen_reads_no_labels(main_window, open_dataset, ds, qtbot, monkeypatc
 def _start_paced_loader(make_dataset):
     import threading
 
-    from profannotate.ui.main_window import _DatasetIndexLoader
+    from profannotate.ui.controllers.index_loader import DatasetIndexLoader as _DatasetIndexLoader
 
     root = make_dataset(train=2, yaml=YAML, labels={"train/img_000": f"0 {BOX}\n"})
     worker = _DatasetIndexLoader(root, gen=1)
@@ -230,8 +231,8 @@ def test_a_reload_waits_for_the_previous_cache_save(
     monkeypatch.setattr(index_cache.DatasetScan, "save", _slow_save)
     win = main_window
     open_dataset(win, ds)
-    qtbot.waitUntil(lambda: win._dataset_index.classes_pending == 0, timeout=5000)
-    assert win._loaders, "the first load is still saving"
+    qtbot.waitUntil(lambda: win.dataset.index.classes_pending == 0, timeout=5000)
+    assert win.dataset._loaders, "the first load is still saving"
     reads: list[str] = []
     real = index_cache.read_label_classes
     monkeypatch.setattr(index_cache, "read_label_classes", lambda p: reads.append(p) or real(p))
