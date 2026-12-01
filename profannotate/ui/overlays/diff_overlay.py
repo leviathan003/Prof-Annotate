@@ -1,10 +1,16 @@
 """
 profannotate/ui/overlays/diff_overlay.py
-Visual diff between old and new annotations (Ctrl+Y auto-annotate preview).
+Visual diff between two sets of annotations of one image: the auto-annotate
+preview (Ctrl+Y), a committed version from History, or the other side of a
+sync conflict.
 
 OLD = dashed thin outlines, faint fills, small dim kpts.
 NEW = solid bolder outlines, brighter fills, skeleton + indexed kpts.
 Pen widths are cosmetic so the diff stays readable at any zoom.
+
+Instances are paired by bbox overlap (core.annotation.matching), not by their
+position in the label file: a pair carries the same number in both tags, and
+an instance with no counterpart is tagged "<tag> only".
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 
 from profannotate.config.skeleton import connections_for, get_active_schema
+from profannotate.core.annotation.matching import match_instances
 from profannotate.core.annotation.models import Annotation
 from profannotate.utils.color import diff_new_color, diff_old_color
 
@@ -39,12 +46,15 @@ class DiffOverlay(QGraphicsItem):
         img_w: int,
         img_h: int,
         active_kpt_names: list[str] | None = None,
+        old_tag: str = "OLD",
+        new_tag: str = "NEW",
     ) -> None:
         super().__init__()
         self._old = old_annotations
         self._new = new_annotations
         self._w = img_w
         self._h = img_h
+        self._old_tags, self._new_tags = _tags(old_annotations, new_annotations, old_tag, new_tag)
 
         schema = get_active_schema()
         if active_kpt_names:
@@ -53,6 +63,14 @@ class DiffOverlay(QGraphicsItem):
         else:
             self._connections = list(schema.connections)
             self._kpt_names = [schema.keypoint_names.get(i, str(i)) for i in range(schema.count)]
+
+    @property
+    def new_annotations(self) -> list[Annotation]:
+        return self._new
+
+    def tags(self) -> tuple[list[str], list[str]]:
+        """The tag drawn on each old and each new instance."""
+        return list(self._old_tags), list(self._new_tags)
 
     def boundingRect(self) -> QRectF:
         return QRectF(0, 0, self._w, self._h)
@@ -63,8 +81,8 @@ class DiffOverlay(QGraphicsItem):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         # OLD first → NEW drawn over it
-        self._draw_set(painter, self._old, diff_old_color(), is_new=False)
-        self._draw_set(painter, self._new, diff_new_color(), is_new=True)
+        self._draw_set(painter, self._old, self._old_tags, diff_old_color(), is_new=False)
+        self._draw_set(painter, self._new, self._new_tags, diff_new_color(), is_new=True)
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -72,6 +90,7 @@ class DiffOverlay(QGraphicsItem):
         self,
         painter: QPainter,
         annotations: list[Annotation],
+        tags: list[str],
         base_color: QColor,
         is_new: bool,
     ) -> None:
@@ -94,9 +113,7 @@ class DiffOverlay(QGraphicsItem):
                 painter.setPen(outline)
                 painter.setBrush(QBrush(fill_color))
                 painter.drawRect(rect)
-                self._draw_pill_tag(
-                    painter, x1, y1, "NEW" if is_new else "OLD", outline_color, inst_idx
-                )
+                self._draw_pill_tag(painter, x1, y1, tags[inst_idx], outline_color)
 
             # ── Mask ──────────────────────────────────────────────────────────
             if ann.has_mask() and ann.mask.is_closed():
@@ -200,9 +217,8 @@ class DiffOverlay(QGraphicsItem):
         painter: QPainter,
         x: float,
         y: float,
-        text: str,
+        label: str,
         color: QColor,
-        inst_idx: int,
     ) -> None:
         transform = painter.worldTransform()
         anchor = transform.map(QPointF(x, y))
@@ -211,7 +227,6 @@ class DiffOverlay(QGraphicsItem):
         font.setPointSizeF(9.0)
         font.setBold(True)
         metrics = QFontMetrics(font)
-        label = f"{text} · {inst_idx}"
         text_w = metrics.horizontalAdvance(label)
         text_h = metrics.height()
         pad_x = 6
@@ -238,3 +253,17 @@ class DiffOverlay(QGraphicsItem):
             label,
         )
         painter.restore()
+
+
+def _tags(
+    old: list[Annotation], new: list[Annotation], old_tag: str, new_tag: str
+) -> tuple[list[str], list[str]]:
+    """Pill labels: matched pairs share a number (1, 2, ...); the rest are
+    "<tag> only"."""
+    pairs, _, _ = match_instances(old, new)
+    old_tags = [f"{old_tag} only"] * len(old)
+    new_tags = [f"{new_tag} only"] * len(new)
+    for k, (i, j) in enumerate(pairs, start=1):
+        old_tags[i] = f"{old_tag} · {k}"
+        new_tags[j] = f"{new_tag} · {k}"
+    return old_tags, new_tags

@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
 from profannotate.config.constants import APP_NAME, APP_VERSION
 from profannotate.ui.dialogs._prof_layout import _screen_metrics
 from profannotate.ui.prof_annotate import (
-    PROF_PORTRAIT,
     PROF_PORTRAIT_SMALL,
     PROF_PORTRAIT_TINY,
     SPLASH_LINES,
@@ -63,12 +62,8 @@ class SplashScreen(QWidget):
         target_w = min(640, max(320, int(metrics.width * 0.55)))
         target_h = min(420, max(240, int(metrics.height * 0.55)))
         # Tier the portrait by available screen + splash size.
-        if metrics.width < 700 or target_w < 400:
-            portrait_tier = "tiny"
-        elif metrics.width < 900 or target_w < 560:
-            portrait_tier = "compact"
-        else:
-            portrait_tier = "full"
+        # The small portrait everywhere; the tiny one only on cramped screens.
+        portrait_tier = "tiny" if metrics.width < 700 or target_w < 400 else "compact"
 
         frame = QFrame(self)
         frame.setObjectName("splash_frame")
@@ -83,7 +78,6 @@ class SplashScreen(QWidget):
         portrait_col.setSpacing(4)
 
         portrait_text = {
-            "full": PROF_PORTRAIT,
             "compact": PROF_PORTRAIT_SMALL,
             "tiny": PROF_PORTRAIT_TINY,
         }[portrait_tier]
@@ -101,7 +95,7 @@ class SplashScreen(QWidget):
 
         portrait_wrap = QWidget()
         portrait_wrap.setLayout(portrait_col)
-        portrait_wrap.setFixedWidth({"full": 240, "compact": 150, "tiny": 96}[portrait_tier])
+        portrait_wrap.setFixedWidth({"compact": 150, "tiny": 96}[portrait_tier])
         outer.addWidget(portrait_wrap)
 
         # ── Branding column ──────────────────────────────────────────────────

@@ -32,6 +32,7 @@ class ConfirmDialog(QDialog):
         parent = dialog_parent(parent)  # never a parentless (tiled) window
         super().__init__(parent, Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
+        self.setWindowTitle(title)  # what the compositor (and a test) sees
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         outer = QVBoxLayout(self)

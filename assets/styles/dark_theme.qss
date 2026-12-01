@@ -347,14 +347,6 @@ QLabel#prof_name {
     letter-spacing: 3px;
     padding-top: 4px;
 }
-QLabel#prof_subline {
-    color: #6A5520;
-    font-size: 9px;
-    font-weight: 600;
-    font-style: italic;
-    letter-spacing: 2px;
-    padding-top: 2px;
-}
 QLabel#prof_speech {
     color: #E8D5A0;
     font-size: 12px;
@@ -587,3 +579,18 @@ QLabel#draw_mode_indicator {
     border-radius: 2px;
     background-color: #1A1A00;
 }
+
+/* ── Inspector tabs (Label JSON · History · Source Control) ── */
+QTabWidget#inspector_tabs::pane { border: none; border-top: 1px solid #2A2418; background-color: #0F0F0F; }
+QTabWidget#inspector_tabs QTabBar::tab {
+    background-color: #111111;
+    color: #9A8A66;
+    border: 1px solid #2A2418;
+    border-bottom: none;
+    padding: 4px 10px;
+    font-size: 10px;
+    font-weight: 600;
+}
+QTabWidget#inspector_tabs QTabBar::tab:selected { color: #FFE166; background-color: #0F0F0F; }
+QTabWidget#inspector_tabs QTabBar::tab:hover { color: #E8D5A0; }
+QListWidget#scm_log { font-size: 10px; }

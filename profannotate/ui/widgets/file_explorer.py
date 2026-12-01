@@ -8,7 +8,11 @@ project panel marks the active file: `set_current` selects it, expands its
 split and scrolls only as far as needed. The row keeps its status colour
 while highlighted.
 
-A filter bar narrows the rows by name, split and label state. The model
+Rows of a dataset with progress marks (core/collab events) show the mark as
+a glyph (✓ done, ? review, – skip, ! needs fix) and who has claimed the image
+("@me", "@bob"). Review, skip and needs-fix rows take their own colour.
+
+A filter bar narrows the rows by name, split, label state, mark and claim. The model
 filters its own row lists (a list comprehension over the index) instead of
 going through a QSortFilterProxyModel, whose per-row Python callback costs
 seconds at 100k rows. While a filter is on, the arrow keys step through the
@@ -55,6 +59,7 @@ from profannotate.config.constants import (
     COLOR_PARTIAL,
     COLOR_UNANNOTATED,
 )
+from profannotate.core.collab.events import CollabState
 from profannotate.core.dataset.loader import ClassHist, DatasetIndex, ImageEntry
 
 _GROUP = 0xFFFFFFFFFFFFFFFF  # sentinel for top-level group nodes
@@ -76,18 +81,52 @@ LABEL_LABELLED = "labelled"
 LABEL_UNLABELLED = "unlabelled"
 LABEL_UNSAVED = "unsaved"
 
+CLAIM_ANY = "any"
+CLAIM_MINE = "mine"
+CLAIM_UNCLAIMED = "unclaimed"
+CLAIM_OTHERS = "others"
+
+_GLYPH = {"done": "✓ ", "review": "? ", "skip": "– ", "needs_fix": "! "}
+
 
 @dataclass(frozen=True, slots=True)
 class ExplorerFilter:
-    """Which images the explorer lists. Week 3 adds status and claimed-by."""
+    """Which images the explorer lists."""
 
     text: str = ""  # case-insensitive substring of the file name
     split: Optional[str] = None  # "train" / "val"; None lists every split
     label: str = LABEL_ANY  # LABEL_*
+    status: Optional[str] = None  # a core.collab.events status; None = any
+    claim: str = CLAIM_ANY  # CLAIM_*
 
     @property
     def active(self) -> bool:
-        return bool(self.text) or self.split is not None or self.label != LABEL_ANY
+        return (
+            bool(self.text)
+            or self.split is not None
+            or self.label != LABEL_ANY
+            or self.status is not None
+            or self.claim != CLAIM_ANY
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CollabView:
+    """What the explorer needs to show progress marks: the folded state, how
+    an image path maps to its event key, and who "me" is."""
+
+    state: CollabState
+    prefix: str  # image_path[len(prefix):] is the key (os.sep → "/")
+    me: str
+
+    def key(self, image_path: str) -> str:
+        k = image_path[len(self.prefix) :]
+        return k.replace(os.sep, "/") if os.sep != "/" else k
+
+
+def short_annotator(annotator: str) -> str:
+    """"alice-at-lab.org" → "alice": ids are made from emails."""
+    return annotator.split("-at-", 1)[0] or annotator
 
 
 NO_FILTER = ExplorerFilter()
@@ -96,6 +135,11 @@ _BRUSH_GROUP = QBrush(QColor("#E0E0E0"))
 _BRUSH_ANNOTATED = QBrush(QColor(COLOR_ANNOTATED))
 _BRUSH_PARTIAL = QBrush(QColor(COLOR_PARTIAL))
 _BRUSH_UNANNOTATED = QBrush(QColor(COLOR_UNANNOTATED))
+_BRUSH_STATUS = {
+    "review": QBrush(QColor("#B48CFF")),
+    "skip": QBrush(QColor("#7A7A7A")),
+    "needs_fix": QBrush(QColor("#FF9F43")),
+}
 
 
 class _FileModel(QAbstractItemModel):
@@ -115,11 +159,13 @@ class _FileModel(QAbstractItemModel):
         parent=None,
         filt: ExplorerFilter = NO_FILTER,
         unsaved: Iterable[str] = (),
+        collab: Optional[CollabView] = None,
     ) -> None:
         super().__init__(parent)
         self._index = index
         self._filter = filt
         self._unsaved: set[str] = set(unsaved)
+        self._collab = collab
         self._groups: list[tuple[str, list[ImageEntry]]] = []
         self._group_row: dict[str, int] = {}
         self._build_groups()
@@ -153,7 +199,54 @@ class _FileModel(QAbstractItemModel):
             needle = filt.text.lower()
             base = os.path.basename
             rows = [e for e in rows if needle in base(e.image_path).lower()]
+        c = self._collab
+        if filt.status is not None:
+            if c is None:
+                rows = rows if filt.status == "todo" else []
+            else:
+                images, key, want = c.state.images, c.key, filt.status
+                rows = [
+                    e
+                    for e in rows
+                    if (st := images.get(key(e.image_path))) is not None and st.status == want
+                    or (st is None and want == "todo")
+                ]
+        if filt.claim != CLAIM_ANY:
+            if c is None:
+                rows = rows if filt.claim == CLAIM_UNCLAIMED else []
+            else:
+                images, key, me = c.state.images, c.key, c.me
+
+                def owner(e: ImageEntry) -> str:
+                    st = images.get(key(e.image_path))
+                    return st.claimed_by if st is not None else ""
+
+                if filt.claim == CLAIM_MINE:
+                    rows = [e for e in rows if owner(e) == me]
+                elif filt.claim == CLAIM_UNCLAIMED:
+                    rows = [e for e in rows if not owner(e)]
+                else:
+                    rows = [e for e in rows if owner(e) not in ("", me)]
         return list(rows) if rows is entries else rows
+
+    def set_collab(self, collab: Optional[CollabView]) -> None:
+        """Progress marks changed wholesale (a dataset opened, a sync): the
+        filter is applied again and every row repaints."""
+        self._collab = collab
+        if self._filter.status is not None or self._filter.claim != CLAIM_ANY:
+            self.set_filter(self._filter)
+        else:
+            self.refresh_all()
+
+    def refresh_all(self) -> None:
+        for g, (_split, rows) in enumerate(self._groups):
+            if rows:
+                parent = self.index(g, 0)
+                self.dataChanged.emit(self.index(0, 0, parent), self.index(len(rows) - 1, 0, parent))
+
+    def refresh_paths(self, image_paths: Iterable[str]) -> None:
+        for path in image_paths:
+            self._row_changed(path)
 
     # ── Filtering ─────────────────────────────────────────────────────────────
 
@@ -337,16 +430,39 @@ class _FileModel(QAbstractItemModel):
         entry = self.get_entry(index)
         if entry is None:
             return None
+        c = self._collab
+        st = c.state.images.get(c.key(entry.image_path)) if c is not None else None
         if role == Qt.ItemDataRole.DisplayRole:
-            return f"|-{os.path.basename(entry.image_path)}"
+            name = os.path.basename(entry.image_path)
+            if st is None:
+                return f"|-{name}"
+            owner = ""
+            if st.claimed_by:
+                owner = "  @me" if st.claimed_by == c.me else f"  @{short_annotator(st.claimed_by)}"
+            return f"|-{_GLYPH.get(st.status, '')}{name}{owner}"
         if role == Qt.ItemDataRole.ForegroundRole:
             if entry.image_path in self._unsaved:
                 return _BRUSH_PARTIAL
             if entry.is_corrupted:
                 return _BRUSH_UNANNOTATED
+            if st is not None:
+                brush = _BRUSH_STATUS.get(st.status)
+                if brush is not None:
+                    return brush
+                if st.status == "done":
+                    return _BRUSH_ANNOTATED  # done, even with no instances
             if entry.has_label:
                 return _BRUSH_ANNOTATED
             return _BRUSH_UNANNOTATED
+        if role == Qt.ItemDataRole.ToolTipRole and st is not None:
+            parts = []
+            if st.status != "todo":
+                parts.append(f"{st.status.replace('_', ' ')} (by {st.status_by or '?'})")
+            if st.claimed_by:
+                parts.append(f"claimed by {st.claimed_by}")
+            if st.note:
+                parts.append(st.note)
+            return "\n".join(parts) or None
         if role == Qt.ItemDataRole.UserRole:
             return entry
         return None
@@ -411,6 +527,7 @@ class FileExplorer(QFrame):
         self._model: Optional[_FileModel] = None
         self._current_path: Optional[str] = None
         self._filter = NO_FILTER
+        self._collab: Optional[CollabView] = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -492,6 +609,33 @@ class FileExplorer(QFrame):
         row.addWidget(self._count_label)
         col.addLayout(row)
 
+        row2 = QHBoxLayout()
+        row2.setSpacing(4)
+        self._status_combo = QComboBox()
+        self._status_combo.setObjectName("explorer_filter_combo")
+        for text, status in (
+            ("Any mark", None),
+            ("Todo", "todo"),
+            ("Done", "done"),
+            ("Review", "review"),
+            ("Skip", "skip"),
+            ("Needs fix", "needs_fix"),
+        ):
+            self._status_combo.addItem(text, status)
+        self._claim_combo = QComboBox()
+        self._claim_combo.setObjectName("explorer_filter_combo")
+        for text, claim in (
+            ("Anyone's", CLAIM_ANY),
+            ("Claimed by me", CLAIM_MINE),
+            ("Unclaimed", CLAIM_UNCLAIMED),
+            ("Claimed by others", CLAIM_OTHERS),
+        ):
+            self._claim_combo.addItem(text, claim)
+        row2.addWidget(self._status_combo)
+        row2.addWidget(self._claim_combo)
+        row2.addStretch()
+        col.addLayout(row2)
+
         # Typing is debounced so a 100k-row refilter doesn't run per key.
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
@@ -502,6 +646,8 @@ class FileExplorer(QFrame):
         self._filter_edit.escaped.connect(self.filter_finished)
         self._split_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
         self._label_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
+        self._status_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
+        self._claim_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
         return bar
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -516,7 +662,9 @@ class FileExplorer(QFrame):
         if not same_root and self._filter.active:
             self._set_filter_widgets(NO_FILTER)
             self._filter = NO_FILTER
-        self._model = _FileModel(index, self, self._filter, old._unsaved if same_root else ())
+        self._model = _FileModel(
+            index, self, self._filter, old._unsaved if same_root else (), self._collab
+        )
         self._tree.setModel(self._model)
         if old is not None:
             old.deleteLater()  # parented to this widget; would pile up otherwise
@@ -541,6 +689,43 @@ class FileExplorer(QFrame):
         self._update_count()
         if self._current_path is not None and not self._tree.selectionModel().hasSelection():
             self._select_path(self._current_path)  # its row may only just be listed
+
+    # ── Progress marks ────────────────────────────────────────────────────────
+
+    def set_collab(self, collab: Optional[CollabView]) -> None:
+        """Show progress marks and claims from `collab` (None: none)."""
+        self._collab = collab
+        if self._model is not None:
+            self._model.set_collab(collab)
+            self._update_count()
+            if self._current_path is not None:
+                self._select_path(self._current_path)
+
+    def refresh_marks(self, image_paths: Optional[Iterable[str]] = None) -> None:
+        """Marks changed for these images (all when None): repaint their rows.
+        Rows stay put under a mark filter, as they do on a save."""
+        if self._model is None:
+            return
+        if image_paths is None:
+            self._model.refresh_all()
+        else:
+            self._model.refresh_paths(image_paths)
+
+    def reapply_filter(self) -> None:
+        """Filter the rows again (e.g. after a claim under a claim filter)."""
+        if self._model is not None and self._filter.active:
+            self._model.set_filter(self._filter)
+            for row in range(self._model.rowCount()):
+                self._tree.expand(self._model.index(row, 0))
+            self._update_count()
+            if self._current_path is not None:
+                self._select_path(self._current_path)
+
+    def visible_entries(self) -> list[ImageEntry]:
+        """Every listed image, in order (train, then val)."""
+        if self._model is None:
+            return []
+        return [e for _, rows in self._model._groups for e in rows]
 
     # ── Filter ────────────────────────────────────────────────────────────────
 
@@ -610,16 +795,26 @@ class FileExplorer(QFrame):
             text=self._filter_edit.text().strip(),
             split=self._split_combo.currentData(),
             label=self._label_combo.currentData() or LABEL_ANY,
+            status=self._status_combo.currentData(),
+            claim=self._claim_combo.currentData() or CLAIM_ANY,
         )
 
     def _set_filter_widgets(self, filt: ExplorerFilter) -> None:
-        widgets = (self._filter_edit, self._split_combo, self._label_combo)
+        widgets = (
+            self._filter_edit,
+            self._split_combo,
+            self._label_combo,
+            self._status_combo,
+            self._claim_combo,
+        )
         for w in widgets:
             w.blockSignals(True)
         try:
             self._filter_edit.setText(filt.text)
             self._split_combo.setCurrentIndex(max(0, self._split_combo.findData(filt.split)))
             self._label_combo.setCurrentIndex(max(0, self._label_combo.findData(filt.label)))
+            self._status_combo.setCurrentIndex(max(0, self._status_combo.findData(filt.status)))
+            self._claim_combo.setCurrentIndex(max(0, self._claim_combo.findData(filt.claim)))
         finally:
             for w in widgets:
                 w.blockSignals(False)

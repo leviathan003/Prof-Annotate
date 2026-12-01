@@ -30,6 +30,7 @@ DEFAULTS: dict[str, Any] = {
     # General
     "general/annotator_name": "",
     "general/annotator_email": "",
+    "general/claim_batch": 25,  # images taken by "Claim the next batch"
     # Appearance (applied at startup)
     "appearance/ui_scale": 1.0,  # multiplies the platform scale factor
     "appearance/font_size": 0,  # base point size; 0 = from the screen's DPI

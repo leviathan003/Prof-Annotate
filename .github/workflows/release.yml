@@ -52,7 +52,12 @@ jobs:
         run: ruff check profannotate tests build
 
       - name: Tests
-        run: pytest -m "not bench" --cov=profannotate --cov-report=term-missing:skip-covered
+        run: >-
+          pytest -m "not bench" --cov=profannotate
+          --cov-report=term-missing:skip-covered --cov-report=json
+
+      - name: Coverage floors (core/utils 70%, ui 40%)
+        run: python scripts/check_coverage.py coverage.json
 
   build:
     name: build-linux

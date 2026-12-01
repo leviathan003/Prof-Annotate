@@ -68,7 +68,6 @@ need_pymod "$PYTHON" cv2         "opencv-python-headless>=4.9.0"
 need_pymod "$PYTHON" onnxruntime "onnxruntime>=1.17.0"
 need_pymod "$PYTHON" numpy       "numpy>=1.26.0"
 need_pymod "$PYTHON" yaml        "PyYAML>=6.0.1"
-need_pymod "$PYTHON" git         "gitpython>=3.1.40"
 
 # ── patchelf (Nuitka needs it for standalone Linux builds; 0.18.0 is broken) ──
 step "Checking patchelf"

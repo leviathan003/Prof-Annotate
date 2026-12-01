@@ -21,32 +21,9 @@ PROF_INK = "#1A0F22"
 PROF_SHADOW = "#08040C"
 
 # ── ASCII pixel-art portrait ─────────────────────────────────────────────────
-# Rendered in a monospace label. Lines kept identical length (29 cols) so the
-# figure stays aligned in every QFontMetrics environment.
-PROF_PORTRAIT = r"""
-           ✦
-          ▐█▌
-         ▐███▌
-        ▐█████▌
-       ▐███████▌
-      ▐█████████▌
-    ███████████████
-   ░░░░░░░░░░░░░░░░
-   ░   ◉       ◉   ░
-   ░       ▄       ░
-   ░     ╰────╯    ░
-   ░░░░░░░░░░░░░░░░
-    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀
-   ▐██████████████▌
-   ▐██  ✦════✦  ██▌
-   ▐██████████████▌
-  ▐████░░░░░░░░████▌
-  ▐████▌      ▐████▌
-  ▐████▌╔════╗▐████▌
-  ▐████▌║◈◈◈◈║▐████▌
-  ▐████▌╚════╝▐████▌
-""".strip("\n")
-
+# Rendered in a monospace label. The small portrait is the one Prof. wears
+# everywhere (the large one was dropped: it dominated every dialog); the tiny
+# one is only for spaces too cramped for the small one.
 PROF_PORTRAIT_SMALL = r"""
         ✦
        ▐█▌

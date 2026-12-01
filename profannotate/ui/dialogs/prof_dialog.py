@@ -77,7 +77,7 @@ class ProfDialog(QDialog):
         inner.setSpacing(20)
 
         # ── Left column: portrait (size auto-scales with active screen) ──────
-        prof_col, _ = build_prof_column(parent, size="full", name_text=title.upper())
+        prof_col, _ = build_prof_column(parent, size="compact", name_text=title.upper())
         inner.addWidget(prof_col)
 
         # ── Right column: speech + buttons ───────────────────────────────────

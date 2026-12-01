@@ -17,7 +17,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from profannotate.ui.prof_annotate import (
-    PROF_PORTRAIT,
     PROF_PORTRAIT_SMALL,
     PROF_PORTRAIT_TINY,
 )
@@ -99,7 +98,6 @@ class ProfColumnTuning:
     portrait_text: str
     column_width: int
     name_size_px: int
-    show_subline: bool
 
 
 def _tune_prof_column(
@@ -112,29 +110,19 @@ def _tune_prof_column(
 
     tier = prof_portrait_tier(
         screen_info=ScreenInfo(width=m.width, height=m.height),
-        prefer=requested_size if requested_size in ("full", "compact", "tiny") else "auto",
+        prefer=requested_size,
     )
-
-    if tier == "full":
-        return ProfColumnTuning(
-            portrait_text=PROF_PORTRAIT,
-            column_width=portrait_column_width("full"),
-            name_size_px=10,
-            show_subline=True,
-        )
     if tier == "compact":
         return ProfColumnTuning(
             portrait_text=PROF_PORTRAIT_SMALL,
             column_width=portrait_column_width("compact"),
             name_size_px=9,
-            show_subline=False,
         )
     # tiny
     return ProfColumnTuning(
         portrait_text=PROF_PORTRAIT_TINY,
         column_width=portrait_column_width("tiny"),
         name_size_px=8,
-        show_subline=False,
     )
 
 
@@ -146,8 +134,7 @@ def build_prof_column(
 ) -> tuple[QWidget, int]:
     """Construct a fixed-width portrait column showing Prof.
 
-    `size` is "full" (large portrait) or "compact" (small portrait). The
-    helper may downgrade `full` to `compact` on small screens automatically.
+    `size` is "compact" (the small portrait, used everywhere) or "tiny".
 
     Returns `(column_widget, column_width_px)`.
     """
@@ -168,12 +155,6 @@ def build_prof_column(
     name.setObjectName("prof_name")
     name.setAlignment(Qt.AlignmentFlag.AlignHCenter)
     col_layout.addWidget(name)
-
-    if tune.show_subline:
-        sub = QLabel("arcane workbench")
-        sub.setObjectName("prof_subline")
-        sub.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        col_layout.addWidget(sub)
 
     col_layout.addStretch(1)
 

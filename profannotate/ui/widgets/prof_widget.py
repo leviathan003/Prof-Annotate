@@ -169,11 +169,9 @@ class ProfWidget(QFrame):
         """Reconcile portrait variant + feed dimensions to the current size."""
         avail_w = self.width()
         avail_h = max(0, self.height() - 30)  # subtract header height
-        # Reserve ~140 px for the status + glyph feed; rest goes to portrait,
-        # capped by the largest natural portrait width (230). This lets the
-        # compact portrait appear on standard laptops without giving the
-        # full portrait a window-dominating column.
-        portrait_budget_w = max(60, min(avail_w - 140, 230))
+        # Reserve ~140 px for the status + glyph feed; the rest goes to the
+        # portrait, capped at the small portrait's natural width.
+        portrait_budget_w = max(60, min(avail_w - 140, portrait_column_width("compact")))
         portrait_budget_h = max(80, avail_h - 40)
         tier = prof_portrait_tier(
             available_height=portrait_budget_h,

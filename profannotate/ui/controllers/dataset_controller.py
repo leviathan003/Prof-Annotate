@@ -97,6 +97,7 @@ class DatasetController(QObject):
         self.index: Optional[DatasetIndex] = None
         self.is_git_repo = False
         self.git_root: Optional[Path] = None
+        self.flat = False
         # Index loads still running, by generation. A replaced load winds
         # down (it is told to stop) and drops out when its worker finishes.
         self._loaders: dict[int, tuple[QThread, DatasetIndexLoader]] = {}
@@ -141,6 +142,8 @@ class DatasetController(QObject):
 
         w = self._w
         w.session.leave_dataset(img_path.parent)
+        w.collab.close()  # a lone image keeps no progress marks
+        w.scm.close()
         self.root = img_path.parent
         self.index = index
         self.is_git_repo = False
@@ -190,7 +193,10 @@ class DatasetController(QObject):
         except OSError as exc:
             ErrorDialog(f"I could not read that directory, Annotator:\n\n{exc}", w).exec()
             return
-        unexpected = [d for d in subdirs if d not in ("images", "labels")]
+        # Hidden entries (.git, .profannotate, ...) belong to a shared dataset.
+        unexpected = [
+            d for d in subdirs if d not in ("images", "labels") and not d.startswith(".")
+        ]
         if unexpected:
             ErrorDialog(
                 "Annotator, the directory structure here is not what I expected.\n\n"
@@ -199,6 +205,25 @@ class DatasetController(QObject):
                 + "Please correct the structure and return.",
                 w,
             ).exec()
+            return
+
+        # A shared dataset keeps its images outside git: a fresh clone has
+        # to be pointed at this machine's copy first.
+        from profannotate.core.collab.project import images_linked, is_project
+
+        if is_project(root) and not images_linked(root):
+            dlg = ConfirmDialog(
+                "Link the Images?",
+                "This is a shared dataset, Annotator, and its images live outside "
+                "git: this copy has no images folder yet.\n\n"
+                "Shall I link the shared image folder now? I will check it "
+                "against the dataset's manifest.",
+                "> Choose the images folder",
+                "Not now",
+                w,
+            )
+            if dlg.exec() == dlg.DialogCode.Accepted:
+                w.scm.link_images(root, then=lambda: self._open_if_linked(root))
             return
 
         # External YOLO-seg datasets store bare polygons (no explicit box).
@@ -290,6 +315,12 @@ class DatasetController(QObject):
             return
 
         self.start_index_load(root, flat=False, gen_yaml=True)
+
+    def _open_if_linked(self, root: Path) -> None:
+        from profannotate.core.collab.project import images_linked
+
+        if images_linked(root):
+            self.open_dataset(root)
 
     def _open_unlabelled(self, root: Path, from_wizard: bool, n_images: int) -> None:
         # The wizard already collected keypoint and auto/manual choices and
@@ -400,8 +431,12 @@ class DatasetController(QObject):
             if Path(old._root).resolve() == Path(root).resolve():
                 same_root.append(old.done)
         w.session.leave_dataset(root)
+        # Before the explorer changes: the resume point keeps its filter.
+        w.collab.close()
+        w.scm.close()
         self.root = root
         self.index = None
+        self.flat = flat
         w.nav.reset()
         self._read_only = False
 
@@ -462,6 +497,7 @@ class DatasetController(QObject):
         w.modality_selector.set_modality_enabled(Modality.KEYPOINTS, index.num_keypoints > 0)
         w.file_explorer.load_index(index)
         w.stats_panel.set_index(index)
+        w.collab.open(index.root, self.flat)  # marks, claims, resume point
 
     def _on_index_chunk(self, gen: int, chunk: list) -> None:
         """Entries streamed in: the index, the explorer rows and the stats
@@ -475,9 +511,13 @@ class DatasetController(QObject):
         w.stats_panel.refresh()
         w.progress.status(f"Indexed {index.total} images…", "active")
         if w.nav.current_entry is None and index.entries:
-            # First chunk: show the first image right away.
+            # First chunk: show the first image right away, or where the last
+            # session ended if that image is already in.
             w.yaml_editor.load(self.root / "data.yaml")
-            w.nav.show_index(0)
+            resume = w.collab.resume_gidx()
+            w.nav.show_index(resume if resume is not None else 0)
+            if resume is not None:
+                w.collab.cancel_resume()
             loader = self._loaders.get(gen)
             if loader is not None:
                 loader[1].first_chunk_taken()  # the scan may go on
@@ -528,9 +568,14 @@ class DatasetController(QObject):
         self.git_root = find_repo_root(self.root) if self.is_git_repo else None
         w.stats_panel.refresh()
 
-        if w.nav.current_entry is None and index.entries:
+        resume = w.collab.resume_gidx()
+        if resume is not None:
+            w.collab.cancel_resume()
+            w.nav.show_index(resume)
+        elif w.nav.current_entry is None and index.entries:
             w.nav.show_index(0)
 
+        w.scm.open(index.root)
         w.session.offer_recovery()
 
         if self._read_only:
@@ -683,6 +728,27 @@ class DatasetController(QObject):
             self.start_index_load(self.root, flat=False, gen_yaml=False)
         w.status_bar.showMessage("Dataset operation undone.")
         return True
+
+    # ── training export (Ctrl+Shift+E) ──
+
+    def export_for_training(self) -> None:
+        """Write data.local.yaml: data.yaml plus this machine's absolute
+        `path` (a shared data.yaml has none), for training tools that need it.
+        Then offer the empty label files some of them expect."""
+        w = self._w
+        if self.root is None or self.index is None:
+            w.status_bar.showMessage("No dataset loaded — open a dataset first.", 3000)
+            return
+        from profannotate.core.collab.project import export_for_training
+
+        try:
+            path = export_for_training(self.root)
+        except OSError as exc:
+            ErrorDialog(f"I could not write the training config, Annotator:\n\n{exc}", w).exec()
+            return
+        w.status_bar.showMessage(f"✓  Wrote {path.name}: train with it on this machine.", 5000)
+        if self.index.total > self.index.annotated_count:
+            self.materialize_labels()
 
     # ── empty label files for training (Ctrl+Shift+M) ──
 

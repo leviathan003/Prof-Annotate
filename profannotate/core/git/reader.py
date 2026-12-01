@@ -1,6 +1,7 @@
 """
 profannotate/core/git/reader.py
-Read-only git log integration. Prof Annotate never commits.
+The last commit that touched a label file, for the status bar. Built on the
+git CLI wrapper (core/git/repo.py); every failure reads as "no commit".
 """
 
 from __future__ import annotations
@@ -10,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from profannotate.core.git.repo import GitError, GitRepo
+
 logger = logging.getLogger(__name__)
 
 
@@ -17,19 +20,13 @@ logger = logging.getLogger(__name__)
 class AnnotationCommit:
     author: str
     email: str
-    timestamp: str
-    commit_hash: str
+    timestamp: str  # ISO 8601
+    commit_hash: str  # first 8 hex digits
     message: str
 
 
 def is_git_repo(path: str | Path) -> bool:
-    try:
-        import git
-
-        git.Repo(str(path), search_parent_directories=True)
-        return True
-    except Exception:
-        return False
+    return GitRepo.discover(path) is not None
 
 
 def get_last_annotation_commit(
@@ -37,31 +34,24 @@ def get_last_annotation_commit(
     repo_root: Optional[str | Path] = None,
 ) -> Optional[AnnotationCommit]:
     try:
-        import git
-
-        search = str(repo_root) if repo_root else str(Path(label_path).parent)
-        repo = git.Repo(search, search_parent_directories=True)
-        commits = list(repo.iter_commits(paths=str(label_path), max_count=1))
-        if not commits:
+        repo = GitRepo(repo_root) if repo_root else GitRepo.discover(Path(label_path).parent)
+        if repo is None:
             return None
-        c = commits[0]
-        return AnnotationCommit(
-            author=c.author.name or "Unknown",
-            email=c.author.email or "",
-            timestamp=c.authored_datetime.isoformat(),
-            commit_hash=c.hexsha[:8],
-            message=(c.message or "").strip()[:80],
-        )
-    except Exception as exc:
+        c = repo.last_commit(Path(label_path))
+    except GitError as exc:
         logger.debug("Git read failed for %s: %s", label_path, exc)
         return None
+    if c is None:
+        return None
+    return AnnotationCommit(
+        author=c.author or "Unknown",
+        email=c.email,
+        timestamp=c.date,
+        commit_hash=c.hash[:8],
+        message=c.subject.strip()[:80],
+    )
 
 
 def find_repo_root(path: str | Path) -> Optional[Path]:
-    try:
-        import git
-
-        repo = git.Repo(str(path), search_parent_directories=True)
-        return Path(repo.working_tree_dir)
-    except Exception:
-        return None
+    repo = GitRepo.discover(path)
+    return repo.root if repo is not None else None

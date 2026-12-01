@@ -230,6 +230,7 @@ def _has_any_flat_image_outside(
     found = 0
     skip_str = {str(d) for d in skip_dirs}
     for dirpath, dirnames, filenames in os.walk(root):
+        _prune_hidden(dirnames)
         # Skip walking into either structured dir tree entirely — their
         # contents are accounted for via the split counters.
         if dirpath in skip_str:
@@ -245,9 +246,16 @@ def _has_any_flat_image_outside(
     return found
 
 
+def _prune_hidden(dirnames: list[str]) -> None:
+    """os.walk: skip hidden folders (.git, .profannotate, ...). They hold no
+    dataset images or labels, and a git object store is slow to walk."""
+    dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+
+
 def _has_any_label_under(root: Path) -> bool:
     """True if any `.txt` file exists under `root`. Walks lazily."""
-    for _, _, filenames in os.walk(root):
+    for _, dirnames, filenames in os.walk(root):
+        _prune_hidden(dirnames)
         for fn in filenames:
             if fn.endswith(YOLO_LABEL_EXT):
                 return True
@@ -337,6 +345,7 @@ def _count_flat_images(root: Path, skip_dirs: set[Path]) -> int:
     skip_str = {str(d) for d in skip_dirs}
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
+        _prune_hidden(dirnames)
         if dirpath in skip_str:
             dirnames[:] = []
             continue

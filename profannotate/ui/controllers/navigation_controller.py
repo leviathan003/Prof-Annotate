@@ -44,6 +44,7 @@ class NavigationController(QObject):
             return
         gidx = index.gidx_of(entry)
         if gidx is not None:
+            self._w.collab.cancel_resume()
             self.show_index(gidx)
 
     def show_index(self, idx: int, direction: int = 0) -> None:
@@ -74,6 +75,7 @@ class NavigationController(QObject):
             active_kpt_names=index.active_keypoint_names or None,
             unsaved=w.session.dirty_map.get(self.current_entry.image_path),
         )
+        w.collab.note_position(self.current_entry)
         self.schedule_prefetch()
 
     def reload_current(self, unsaved=None) -> None:
@@ -112,6 +114,7 @@ class NavigationController(QObject):
         if nav is None or not nav[0]:
             return
         rows, pos, exact = nav
+        self._w.collab.cancel_resume()
         move = delta
         if not exact and move > 0:
             move -= 1  # rows[pos] already lies after the hidden current image
@@ -146,6 +149,7 @@ class NavigationController(QObject):
         status = self._w.status_bar
         status.update_image_info(Path(path).name, w, h, corrupted, annotated)
         status.update_git_info(None)
+        self._w.scm.on_image_loaded(path)
         dataset = self._w.dataset
         if not (dataset.is_git_repo and self.current_entry):
             return

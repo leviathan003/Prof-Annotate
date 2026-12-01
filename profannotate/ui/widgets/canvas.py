@@ -1,5 +1,11 @@
 """
 profannotate/ui/widgets/canvas.py
+The annotation canvas: shows one image with its instances and edits them.
+
+It remembers the label file's size and mtime as they were when the label was
+read (or last written here), so a save over a label that changed on disk in
+the meantime (another tool, a git pull) asks first instead of silently
+overwriting it.
 """
 
 from __future__ import annotations
@@ -62,7 +68,9 @@ from profannotate.ui.overlays.bbox_overlay import (
 from profannotate.ui.overlays.diff_overlay import DiffOverlay
 from profannotate.ui.overlays.keypoint_overlay import KeypointOverlay
 from profannotate.ui.overlays.segmentation_overlay import SegmentationOverlay
-from profannotate.ui.widgets.image_prefetcher import ImagePrefetcher
+from profannotate.ui.widgets.image_prefetcher import ImagePrefetcher, label_key
+
+_DIFF_BANNER = "[ DIFF PREVIEW ]  Enter = accept  ·  Esc = reject"
 
 
 def _to_scene(view: QGraphicsView, event: QMouseEvent) -> QPointF:
@@ -78,6 +86,7 @@ class AnnotationCanvas(QFrame):
     auto_annotate_triggered = Signal()
     navigate_next = Signal()
     navigate_prev = Signal()
+    next_todo_requested = Signal()  # N: next todo image in the annotator's batch
     instance_selected = Signal(object, int)
     instance_deselected = Signal()
 
@@ -132,6 +141,9 @@ class AnnotationCanvas(QFrame):
         self._seg_inst_map: list[int] = []
 
         self._diff_item: Optional[DiffOverlay] = None
+        # The label file's (size, mtime_ns) when it was read or last written
+        # here; (None, None) when it didn't exist. None before any image.
+        self._label_stat: Optional[tuple] = None
         self._seg_preview_item: Optional[SegmentationOverlay] = None
 
         layout = QVBoxLayout(self)
@@ -241,6 +253,61 @@ class AnnotationCanvas(QFrame):
         self._update_border()
         if self._annotations is not None:
             self.prefetcher.forget_label(self._annotations.image_path)
+            self._label_stat = label_key(self._annotations.label_path, 0)[1:]
+
+    # ── The label on disk ─────────────────────────────────────────────────────
+
+    def label_changed_on_disk(self) -> bool:
+        """True when the label file is no longer what was read (or written)
+        here: another program or a git pull changed it."""
+        ann = self._annotations
+        if ann is None or self._label_stat is None:
+            return False
+        return label_key(ann.label_path, 0)[1:] != self._label_stat
+
+    def confirm_overwrite(self) -> bool:
+        """Before writing over a label that changed on disk since it was read,
+        ask. True when the write may go ahead."""
+        if not self.label_changed_on_disk():
+            return True
+        from pathlib import Path
+
+        from profannotate.ui.dialogs.confirm_dialog import ConfirmDialog
+
+        name = Path(self._annotations.label_path).name
+        dlg = ConfirmDialog(
+            "Label Changed on Disk",
+            f"Annotator, {name} changed on disk after I read it (another program, "
+            "or a sync brought in someone else's version).\n\n"
+            "Shall I overwrite it with what is on the canvas? Choosing 'Keep theirs' "
+            "leaves the file alone; your edits stay here, unsaved.",
+            "> Overwrite with mine",
+            "Keep theirs",
+            self.window(),
+        )
+        if dlg.exec() == dlg.DialogCode.Accepted:
+            return True
+        return False
+
+    def reload_label(self) -> None:
+        """Read the label from disk again, dropping unsaved edits and the
+        undo history (it changed on disk and nothing here was edited)."""
+        ann = self._annotations
+        if ann is None:
+            return
+        from profannotate.core.annotation.parser import parse_label_file
+
+        self._clear_diff()
+        self._deselect()
+        self._label_stat = label_key(ann.label_path, 0)[1:]
+        fresh = parse_label_file(ann.image_path, ann.label_path, self._num_keypoints)
+        fresh.is_corrupted = ann.is_corrupted
+        self.prefetcher.forget_label(ann.image_path)
+        self._annotations = fresh
+        self._dirty = False
+        self._undo.clear()
+        self._rebuild_overlays()
+        self._update_border()
 
     def find_violations(self) -> list[int]:
         """Instances with keypoints or mask points outside their bbox. The same
@@ -273,17 +340,35 @@ class AnnotationCanvas(QFrame):
     def set_nav_label(self, current: int, total: int) -> None:
         self._nav_label.setText(f"< {current}/{total} >")
 
-    def show_diff(self, old: list[Annotation], new: list[Annotation]) -> None:
+    def show_diff(
+        self,
+        old: list[Annotation],
+        new: list[Annotation],
+        *,
+        old_tag: str = "OLD",
+        new_tag: str = "NEW",
+        banner: str = _DIFF_BANNER,
+    ) -> None:
+        """Draw `new` over `old` (the canvas's own overlays dim). Enter makes
+        `new` the canvas's annotations, as one undoable step; Esc closes it.
+        Auto-annotation previews its result this way, History a committed
+        version and the conflict resolver the other side's label."""
         self._clear_diff()
         self._diff_item = DiffOverlay(
-            old, new, self._img_w, self._img_h, active_kpt_names=self._active_kpt_names
+            old,
+            new,
+            self._img_w,
+            self._img_h,
+            active_kpt_names=self._active_kpt_names,
+            old_tag=old_tag,
+            new_tag=new_tag,
         )
         self._diff_item.setZValue(10)  # always above bbox/seg/kpt overlays
         self._scene.addItem(self._diff_item)
         # Dim the existing overlays so the diff reads clearly on top.
         for item in self._bbox_items + self._kpt_items + self._seg_items:
             item.setOpacity(0.25)
-        self._draw_mode_label.setText("[ DIFF PREVIEW ]  Enter = accept  ·  Esc = reject")
+        self._draw_mode_label.setText(banner)
         self._draw_mode_label.setStyleSheet("color: #FFD700;")
         self._draw_mode_label.show()
         # Reclaim focus — after _set_loading(False) re-enables the canvas,
@@ -291,10 +376,13 @@ class AnnotationCanvas(QFrame):
         # view, so Enter would activate it instead of accepting the diff.
         self._view.setFocus(Qt.FocusReason.OtherFocusReason)
 
+    def has_diff(self) -> bool:
+        return self._diff_item is not None
+
     def accept_diff(self) -> None:
         if self._diff_item is not None:
             self._undo.push(self._annotations)
-            self._annotations.instances = list(self._diff_item._new)
+            self._annotations.instances = copy.deepcopy(self._diff_item.new_annotations)
             self._clear_diff()
             self._rebuild_overlays()
             # Deselect first so instance_deselected fires before we re-select
@@ -304,9 +392,14 @@ class AnnotationCanvas(QFrame):
             if self._annotations.instances:
                 self._select_instance(0)
                 self.instance_selected.emit(self._annotations, 0)
+            self._restore_mode_label()
 
     def reject_diff(self) -> None:
         self._clear_diff()
+        self._restore_mode_label()
+
+    def _restore_mode_label(self) -> None:
+        """The banner shows the draw mode again once a diff is closed."""
         self._draw_mode_label.setStyleSheet("")
         if self._active_draw_mode == "kpts":
             self._update_kpt_mode_label()
@@ -343,13 +436,17 @@ class AnnotationCanvas(QFrame):
         self._pending = None
         if unsaved is not None:
             ann, dirty = unsaved, True
+            stat = label_key(entry.label_path, 0)[1:]
         elif label is not None:
             ann, dirty = label[1], False
+            stat = tuple(label[0][1:])  # the stat taken before it was parsed
         else:
             from profannotate.core.annotation.parser import parse_label_file
 
+            stat = label_key(entry.label_path, 0)[1:]
             ann = parse_label_file(entry.image_path, entry.label_path, self._num_keypoints)
             dirty = False
+        self._pending_stat = stat
         self._pending_ann = ann
         self._pending_dirty = dirty
         self._on_image_loaded(QPixmap.fromImage(img), img.width(), img.height())
@@ -374,6 +471,7 @@ class AnnotationCanvas(QFrame):
         self._zoom = 1.0
 
         self._annotations = self._pending_ann
+        self._label_stat = getattr(self, "_pending_stat", None)
         self._selected_instance = None
         self._selected_kpt_idx = None
         self._selected_pt_idx = None
@@ -663,6 +761,8 @@ class AnnotationCanvas(QFrame):
                 return False
 
         self._clear_violations()
+        if not self.confirm_overwrite():
+            return False
         from profannotate.core.annotation.writer import write_label_file
 
         if not write_label_file(self._annotations, self._num_keypoints):
@@ -680,6 +780,7 @@ class AnnotationCanvas(QFrame):
         self._undo.clear()
         self._update_border()
         self.prefetcher.forget_label(self._annotations.image_path)
+        self._label_stat = label_key(self._annotations.label_path, 0)[1:]
         self.save_requested.emit(self._annotations)
         return True
 
@@ -955,6 +1056,8 @@ class AnnotationCanvas(QFrame):
             self.navigate_next.emit()
         elif action == "nav.prev":
             self.navigate_prev.emit()
+        elif action == "collab.next_todo":
+            self.next_todo_requested.emit()
         elif action == "edit.delete":
             return self._delete_selected()
         else:

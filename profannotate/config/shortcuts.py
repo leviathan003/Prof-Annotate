@@ -33,6 +33,7 @@ class Shortcut:
 
 
 _D, _M, _N, _E, _V = "Dataset", "Drawing Modes", "Navigation", "Selection & Editing", "View Toggles"
+_C = "Progress & Collaboration"
 
 SHORTCUTS: tuple[Shortcut, ...] = (
     # Dataset
@@ -46,6 +47,8 @@ SHORTCUTS: tuple[Shortcut, ...] = (
     Shortcut(
         "dataset.materialize", "Create Empty Label Files (for training)", _D, ("Ctrl+Shift+M",)
     ),
+    Shortcut("dataset.export", "Export for Training (data.local.yaml)", _D, ("Ctrl+Shift+E",)),
+    Shortcut("dataset.link_images", "Link the Images Folder", _D, ("Ctrl+Shift+L",)),
     Shortcut("app.settings", "Settings", _D, ("Ctrl+,",)),
     # Drawing modes
     Shortcut("draw.bbox", "Draw BBox", _M, ("B",), "canvas"),
@@ -72,6 +75,17 @@ SHORTCUTS: tuple[Shortcut, ...] = (
     Shortcut("edit.escape", "Deselect / Exit Mode / Reject Diff", _E, ("Esc",), "canvas"),
     Shortcut("diff.accept", "Accept Auto-annotate Diff", _E, ("Return", "Enter"), "canvas",
              hint="Enter"),
+    # Progress & collaboration
+    Shortcut("collab.mark_done", "Mark Done, Go to Next Todo", _C, ("Ctrl+Return", "Ctrl+Enter"),
+             hint="Ctrl+Enter"),
+    Shortcut("collab.mark_skip", "Mark Skip, Go to Next Todo", _C, ("Ctrl+Shift+X",)),
+    Shortcut("collab.mark_review", "Mark for Review", _C, ("Ctrl+Shift+R",)),
+    Shortcut("collab.mark_needs_fix", "Mark Needs Fix", _C, ("Ctrl+Shift+F",)),
+    Shortcut("collab.mark_todo", "Clear the Mark (back to todo)", _C, ("Ctrl+Shift+U",)),
+    Shortcut("collab.next_todo", "Next Todo in My Batch", _C, ("N",), "canvas"),
+    Shortcut("collab.claim_next", "Claim the Next Batch of Todo Images", _C, ("Ctrl+Shift+C",)),
+    Shortcut("collab.release", "Release My Unfinished Claims", _C, ("Ctrl+Shift+J",)),
+    Shortcut("scm.sync", "Sync (commit, pull, push)", _C, ("Ctrl+Shift+S",)),
     # View toggles
     Shortcut("view.toggle_bbox", "Toggle BBox Visibility", _V, ("Ctrl+1",)),
     Shortcut("view.toggle_kpts", "Toggle Keypoint Visibility", _V, ("Ctrl+2",)),

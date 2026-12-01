@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -37,18 +38,22 @@ from profannotate.config.constants import (
 )
 from profannotate.core.annotation.models import Modality
 from profannotate.ui import workers
+from profannotate.ui.controllers.collab_controller import CollabController
 from profannotate.ui.controllers.dataset_controller import DatasetController
 from profannotate.ui.controllers.inference_controller import InferenceController
 from profannotate.ui.controllers.layout_controller import LayoutController
 from profannotate.ui.controllers.navigation_controller import NavigationController
 from profannotate.ui.controllers.progress import ProgressHost
+from profannotate.ui.controllers.scm_controller import ScmController
 from profannotate.ui.controllers.session_controller import SessionController
 from profannotate.ui.dialogs.error_dialog import ErrorDialog
 from profannotate.ui.widgets.canvas import AnnotationCanvas
 from profannotate.ui.widgets.file_explorer import FileExplorer
+from profannotate.ui.widgets.history_panel import HistoryPanel
 from profannotate.ui.widgets.json_editor import JsonEditor
 from profannotate.ui.widgets.modality_selector import ModalitySelector
 from profannotate.ui.widgets.prof_widget import ProfWidget
+from profannotate.ui.widgets.scm_panel import ScmPanel
 from profannotate.ui.widgets.stats_panel import StatsPanel
 from profannotate.ui.widgets.status_bar import StatusBar
 from profannotate.ui.widgets.yaml_editor import YamlEditor
@@ -73,6 +78,8 @@ class MainWindow(QMainWindow):
         self.nav = NavigationController(self)
         self.session = SessionController(self)
         self.inference = InferenceController(self)
+        self.collab = CollabController(self)
+        self.scm = ScmController(self)
         self.layout_ctl = LayoutController(self)
         self.apply_settings()
         self._connect_signals()
@@ -102,10 +109,20 @@ class MainWindow(QMainWindow):
         self.json_editor = JsonEditor()
         self.yaml_editor = YamlEditor()
         self.prof_widget = ProfWidget()
+        self.history_panel = HistoryPanel()
+        self.scm_panel = ScmPanel()
+        # The inspector: the selected instance, the image's label history,
+        # and source control for a shared dataset.
+        self.inspector = QTabWidget()
+        self.inspector.setObjectName("inspector_tabs")
+        self.inspector.setDocumentMode(True)
+        self.inspector.addTab(self.json_editor, "Label JSON")
+        self.inspector.addTab(self.history_panel, "History")
+        self.inspector.addTab(self.scm_panel, "Source Control")
         self.right_splitter = QSplitter(Qt.Orientation.Vertical)
-        # Top → bottom: data.yaml · Prof.'s workshop · JSON editor.
+        # Top → bottom: data.yaml · Prof.'s workshop · inspector tabs.
         for i, (panel, stretch) in enumerate(
-            ((self.yaml_editor, 2), (self.prof_widget, 2), (self.json_editor, 5))
+            ((self.yaml_editor, 2), (self.prof_widget, 2), (self.inspector, 5))
         ):
             self.right_splitter.addWidget(panel)
             self.right_splitter.setStretchFactor(i, stretch)
@@ -185,6 +202,7 @@ class MainWindow(QMainWindow):
         canvas.instance_selected.connect(self.json_editor.show_instance)
         canvas.instance_deselected.connect(self.json_editor.clear_selection)
         canvas.save_requested.connect(self.session.on_saved)
+        canvas.next_todo_requested.connect(self.collab.next_todo)
         canvas.image_loaded.connect(self.nav.on_image_loaded)
         canvas.auto_annotate_triggered.connect(self.inference.auto_annotate_current)
         canvas.navigate_next.connect(self.nav.next)
@@ -205,6 +223,16 @@ class MainWindow(QMainWindow):
             "annotation.save": self.canvas.save,
             "dataset.bulk_kpt": self.dataset.bulk_kpt_edit,
             "dataset.materialize": self.dataset.materialize_labels,
+            "dataset.export": self.dataset.export_for_training,
+            "dataset.link_images": lambda: self.scm.link_images(),
+            "collab.mark_done": self.collab.mark_done,
+            "collab.mark_skip": self.collab.mark_skip,
+            "collab.mark_review": self.collab.mark_review,
+            "collab.mark_needs_fix": self.collab.mark_needs_fix,
+            "collab.mark_todo": self.collab.mark_todo,
+            "collab.claim_next": self.collab.claim_batch,
+            "collab.release": self.collab.release_unfinished,
+            "scm.sync": self.scm.sync,
             "app.settings": self.show_settings,
             "explorer.filter": self.file_explorer.focus_filter,
             "view.toggle_bbox": lambda: self._toggle_modality(Modality.BBOX),
@@ -286,6 +314,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         workers.stop_all()  # every background worker, dialogs' included
         self.session.on_close()
+        self.collab.close()  # writes the resume point
+        self.scm.close()
         self.yaml_editor.flush_if_dirty()  # data.yaml edits not yet Ctrl+S'd
         self.layout_ctl.save()
         self.canvas.prefetcher.shutdown()

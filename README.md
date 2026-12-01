@@ -120,12 +120,13 @@ profannotate/
 │   │   ├── annotation/     models, parser, writer, undo
 │   │   ├── dataset/        loader, validator, yaml_handler, wizard worker
 │   │   ├── inference/      ONNX engine, postprocess, filter
-│   │   ├── git/            read-only git log reader
+│   │   ├── git/            git CLI wrapper (status, commit, pull, push, conflicts)
+│   │   ├── collab/         shared datasets: progress logs, claims, manifest, resume
 │   │   └── recovery/       autosave / session restore
 │   ├── utils/              settings, per-user paths, desktop integration
 │   └── ui/
 │       ├── main_window.py  builds the panels and wires the controllers
-│       ├── controllers/    dataset, navigation, session, inference, layout
+│       ├── controllers/    dataset, navigation, session, inference, layout, collab, scm
 │       ├── workers.py      background threads and their shutdown
 │       ├── tutorial.py
 │       ├── prof_annotate.py
@@ -138,7 +139,7 @@ profannotate/
 ```
 
 ## Usage
-For extensive usage documentation please refer to the docs dir of the project.
+For extensive usage documentation please refer to the docs dir of the project: [USAGE.md](docs/USAGE.md) for annotating, and [COLLABORATION.md](docs/COLLABORATION.md) for sharing a dataset between annotators through git (images stay outside git).
 
 ---
 

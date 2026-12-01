@@ -127,6 +127,9 @@ class SettingsDialog(QDialog):
         self.name_edit.setPlaceholderText(git_name or "Your name")
         self.email_edit = QLineEdit(settings.get("general/annotator_email"))
         self.email_edit.setPlaceholderText(git_email or "you@example.com")
+        self.batch_spin = QSpinBox()
+        self.batch_spin.setRange(1, 1000)
+        self.batch_spin.setValue(settings.get("general/claim_batch"))
         return _form(
             ("Annotator name", self.name_edit),
             ("Annotator email", self.email_edit),
@@ -134,6 +137,8 @@ class SettingsDialog(QDialog):
                 "Recorded with your work when a dataset is shared through git. "
                 "Left empty, your git identity (shown greyed) is used."
             ),
+            ("Claim batch size", self.batch_spin),
+            _hint("How many todo images Ctrl+Shift+C claims for you at a time."),
         )
 
     def _appearance_tab(self) -> QWidget:
@@ -312,6 +317,7 @@ class SettingsDialog(QDialog):
     def _save(self) -> None:
         settings.set("general/annotator_name", self.name_edit.text().strip())
         settings.set("general/annotator_email", self.email_edit.text().strip())
+        settings.set("general/claim_batch", self.batch_spin.value())
         settings.set("appearance/ui_scale", round(self.scale_spin.value(), 2))
         settings.set("appearance/font_size", self.font_spin.value())
         settings.set("performance/inference_threads", self.threads_spin.value())

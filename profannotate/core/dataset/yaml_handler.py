@@ -45,48 +45,67 @@ def load_yaml(root: str | Path) -> dict[str, Any]:
         return {}
 
 
+def _is_project(root: Path) -> bool:
+    """A collaborative dataset (core.collab.project): its committed data.yaml
+    carries no machine-specific `path`. Checked on the file directly, so this
+    module never imports core.collab (which imports it)."""
+    return (root / ".profannotate" / "project.json").is_file()
+
+
+def yaml_text(data: dict[str, Any]) -> str:
+    """The text `save_yaml` writes for a data.yaml mapping: the body in block
+    style (sorted keys), then `kpt_shape`, the derived `flip_idx` and
+    `keypoint_names` in flow style. Shared with `export_for_training`."""
+    body_dict = {k: v for k, v in data.items() if k not in _KPT_KEYS}
+    kpt_shape = data.get("kpt_shape")
+    kpt_names = data.get("keypoint_names")
+    flip_idx = compute_flip_idx(data)
+
+    # An empty mapping serializes to "{}", which becomes invalid YAML once
+    # the block-style extras (kpt_shape/keypoint_names) are appended below.
+    # Emit nothing for an empty body so the extras stand on their own.
+    body = (
+        yaml.dump(body_dict, default_flow_style=False, allow_unicode=True, sort_keys=True)
+        if body_dict
+        else ""
+    )
+
+    extras: list[str] = []
+    if kpt_shape is not None:
+        try:
+            n, c = int(kpt_shape[0]), int(kpt_shape[1])
+            extras.append(f"kpt_shape: [{n}, {c}]")
+        except (TypeError, ValueError, IndexError):
+            extras.append(
+                "kpt_shape: "
+                + yaml.dump(kpt_shape, default_flow_style=True, allow_unicode=True).strip()
+            )
+    if flip_idx:
+        extras.append("flip_idx: [" + ", ".join(str(i) for i in flip_idx) + "]")
+    if isinstance(kpt_names, list) and kpt_names:
+        extras.append("")
+        extras.append("# Keypoint ordering — index → name (positional; do not reorder)")
+        flow = "[" + ", ".join(str(n) for n in kpt_names) + "]"
+        extras.append(f"keypoint_names: {flow}")
+
+    text = body.rstrip("\n")
+    if extras:
+        joined = "\n".join(extras)
+        text = f"{text}\n\n{joined}" if text else joined
+    return text + "\n"
+
+
 def save_yaml(root: str | Path, data: dict[str, Any]) -> bool:
-    path = Path(root) / DATA_YAML_FILENAME
+    """Write data.yaml at `root`. In a collaborative project the `path` key is
+    dropped: the committed file must not name one machine's absolute path
+    (Ultralytics resolves a missing `path` to the yaml's own folder; the
+    `data.local.yaml` export adds it back for tools that need it)."""
+    root = Path(root)
+    path = root / DATA_YAML_FILENAME
     try:
-        body_dict = {k: v for k, v in data.items() if k not in _KPT_KEYS}
-        kpt_shape = data.get("kpt_shape")
-        kpt_names = data.get("keypoint_names")
-        flip_idx = compute_flip_idx(data)
-
-        # An empty mapping serializes to "{}", which becomes invalid YAML once
-        # the block-style extras (kpt_shape/keypoint_names) are appended below.
-        # Emit nothing for an empty body so the extras stand on their own.
-        body = (
-            yaml.dump(body_dict, default_flow_style=False, allow_unicode=True, sort_keys=True)
-            if body_dict
-            else ""
-        )
-
-        extras: list[str] = []
-        if kpt_shape is not None:
-            try:
-                n, c = int(kpt_shape[0]), int(kpt_shape[1])
-                extras.append(f"kpt_shape: [{n}, {c}]")
-            except (TypeError, ValueError, IndexError):
-                extras.append(
-                    "kpt_shape: "
-                    + yaml.dump(kpt_shape, default_flow_style=True, allow_unicode=True).strip()
-                )
-        if flip_idx:
-            extras.append("flip_idx: [" + ", ".join(str(i) for i in flip_idx) + "]")
-        if isinstance(kpt_names, list) and kpt_names:
-            extras.append("")
-            extras.append("# Keypoint ordering — index → name (positional; do not reorder)")
-            flow = "[" + ", ".join(str(n) for n in kpt_names) + "]"
-            extras.append(f"keypoint_names: {flow}")
-
-        text = body.rstrip("\n")
-        if extras:
-            joined = "\n".join(extras)
-            text = f"{text}\n\n{joined}" if text else joined
-        text += "\n"
-
-        atomic_write_text(path, text)
+        if "path" in data and _is_project(root):
+            data = {k: v for k, v in data.items() if k != "path"}
+        atomic_write_text(path, yaml_text(data))
         return True
     except Exception as exc:
         logger.error("Failed to save data.yaml: %s", exc)
@@ -183,7 +202,10 @@ def generate_yaml(
 
     root = Path(root).resolve()
     data = dict(_DEFAULT_TEMPLATE)
-    data["path"] = str(root)
+    if _is_project(root):
+        del data["path"]  # committed in a project: no machine-specific path
+    else:
+        data["path"] = str(root)
 
     if class_names:
         data["nc"] = len(class_names)

@@ -146,9 +146,6 @@ def nuitka_args(icons: dict[str, Path], out_name: str) -> list[str]:
         "--include-package=onnxruntime",
         "--include-package=numpy",
         "--include-package=yaml",
-        "--include-package=git",
-        "--include-package=gitdb",
-        "--include-package=smmap",
         # assets/ carries the icon PNGs the window and the Linux first-run
         # desktop integration use at runtime (assets/icons).
         f"--include-data-dir={ROOT / 'assets'}=assets",

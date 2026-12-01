@@ -45,4 +45,3 @@ def setup_logging(level: int = logging.INFO) -> None:
     # Quiet noisy third-party loggers
     logging.getLogger("PIL").setLevel(logging.WARNING)
     logging.getLogger("onnxruntime").setLevel(logging.WARNING)
-    logging.getLogger("git").setLevel(logging.WARNING)

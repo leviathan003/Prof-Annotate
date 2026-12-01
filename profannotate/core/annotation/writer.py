@@ -96,6 +96,22 @@ def _touch_empty_label(path: Path) -> bool:
     return True
 
 
+def ensure_label_file(path: str | Path) -> bool:
+    """Make sure a label file exists at `path` (an empty one, i.e. "annotated,
+    no instances", when there is none). Creates the labels folder if needed.
+    True when the file exists afterwards."""
+    path = Path(path)
+    if path.exists():
+        return True
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.error("Failed to create %s: %s", path.parent, exc)
+        return False
+    _touch_empty_label(path)
+    return path.exists()
+
+
 def materialize_empty_labels(root: Path) -> int:
     """Ensure every image in a structured dataset has a label file.
 

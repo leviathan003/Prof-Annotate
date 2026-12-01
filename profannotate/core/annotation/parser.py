@@ -49,7 +49,26 @@ def parse_label_file(
     except OSError as exc:
         logger.error("Cannot read label file %s: %s", label_path, exc)
         return result
+    return _parse_lines(result, raw_lines, label_path, num_keypoints)
 
+
+def parse_label_text(
+    text: str,
+    image_path: str | Path,
+    label_path: str | Path,
+    num_keypoints: int = NUM_KEYPOINTS,
+) -> ImageAnnotations:
+    """Parse label text that is not (or not only) on disk: a version read
+    from git for History or a sync conflict."""
+    result = ImageAnnotations(
+        image_path=str(image_path), label_path=str(label_path), is_corrupted=False
+    )
+    return _parse_lines(result, text.splitlines(), Path(label_path), num_keypoints)
+
+
+def _parse_lines(
+    result: ImageAnnotations, raw_lines: list[str], label_path: Path, num_keypoints: int
+) -> ImageAnnotations:
     effective_n = _detect_file_num_keypoints(raw_lines, num_keypoints)
     if effective_n != num_keypoints:
         logger.info(
@@ -71,7 +90,7 @@ def parse_label_file(
     return result
 
 
-def _line_accepts(n: int, num_keypoints: int) -> bool:
+def line_accepts(n: int, num_keypoints: int) -> bool:
     """Return True if a YOLO line with `n` fields-after-class-id matches any
     known shape for the given kpt count."""
     if n == 4:
@@ -84,6 +103,9 @@ def _line_accepts(n: int, num_keypoints: int) -> bool:
     if n >= 6 and n % 2 == 0:
         return True
     return False
+
+
+_line_accepts = line_accepts  # the name used before it was public
 
 
 def _detect_file_num_keypoints(lines: list[str], default_n: int) -> int:

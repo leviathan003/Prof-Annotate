@@ -21,6 +21,7 @@ build/logs/
 build/patchelf-0.17.2
 htmlcov/
 coverage.xml
+coverage.json
 tests/**/_tmp*/
 data.local.yaml
 .ruff_cache/

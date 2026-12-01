@@ -136,47 +136,24 @@ def prof_portrait_tier(
     screen_info: Optional[ScreenInfo] = None,
     prefer: str = "auto",
 ) -> str:
-    """Pick which Prof portrait to render: 'full' | 'compact' | 'tiny'.
+    """Pick which Prof portrait to render: 'compact' (the small portrait,
+    used everywhere) or 'tiny' (only where the small one can't fit).
 
     `available_height` / `available_width` are the widget's allotted size
-    (use 0 for "no constraint, decide from screen"). `prefer` lets the
-    caller bias toward a tier — `"full"` will still downgrade if the
-    surface or screen can't fit it.
+    (use 0 for "no constraint"). `prefer="tiny"` asks for the tiny one;
+    any other value (including the old "full") means the small one.
     """
-    # Hard ceilings: a portrait can't be taller than its container.
-    if available_height and available_height < 110:
-        return "tiny"
-    if available_height and available_height < 200:
-        return "compact"
-
-    # Width matters too — a narrow column can't hold the full portrait.
-    if available_width and available_width < 140:
-        return "tiny"
-    if available_width and available_width < 200 and prefer != "full":
-        return "compact"
-
-    # Otherwise defer to the active screen size.
-    info = screen_info or screen_for(None)
-    ff = form_factor(info)
-
+    del screen_info  # kept for callers; the screen no longer picks a bigger one
     if prefer == "tiny":
         return "tiny"
-    if prefer == "compact":
-        return "compact"
-    if prefer == "full":
-        # Caller asked for full but downgrade on small screens.
-        if ff in ("tiny",):
-            return "compact"
-        return "full"
-
-    # "auto"
-    if ff in ("tiny", "small"):
-        return "compact"
-    if ff == "medium":
-        return "compact"
-    return "full"
+    # A portrait can't be taller or wider than its container.
+    if available_height and available_height < 110:
+        return "tiny"
+    if available_width and available_width < 140:
+        return "tiny"
+    return "compact"
 
 
 def portrait_column_width(tier: str) -> int:
     """Pixel width of the portrait column for a given tier."""
-    return {"full": 230, "compact": 150, "tiny": 96}.get(tier, 150)
+    return {"compact": 150, "tiny": 96}.get(tier, 150)

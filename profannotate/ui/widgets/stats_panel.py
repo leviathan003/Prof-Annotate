@@ -11,6 +11,10 @@ The index cache supplies the histograms of unchanged labels, the loader
 reads the rest once in the background (never for images without a label),
 and a save hands the index the new histogram directly, so the panel itself
 never reads a label file.
+
+With progress marks (core/collab events) it also shows how many images are
+done / in review / skipped / need a fix, and each annotator's marks and
+claims.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from profannotate.core.collab.events import CollabState
 from profannotate.core.dataset.loader import DatasetIndex
 
 _RENDER_DELAY_MS = 200  # coalesces renders while class batches arrive
@@ -37,6 +42,8 @@ class StatsPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("stats_panel")
         self._index: Optional[DatasetIndex] = None
+        self._collab: Optional[CollabState] = None
+        self._me = ""
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(_RENDER_DELAY_MS)
@@ -73,6 +80,12 @@ class StatsPanel(QFrame):
         self._index = index
         if index is None:
             return
+        self.refresh()
+
+    def set_collab(self, state: Optional[CollabState], me: str = "") -> None:
+        """Show progress marks from `state` (None: none) and re-render."""
+        self._collab = state
+        self._me = me
         self.refresh()
 
     def refresh(self) -> None:
@@ -120,6 +133,39 @@ class StatsPanel(QFrame):
         self._add_row("Unannotated", str(unann), "red" if unann else "neutral")
         self._add_row("Corrupted", str(corrupted), "red" if corrupted else "neutral")
         self._render_classes(idx)
+        if self._collab is not None and len(self._collab):
+            self._render_progress(self._collab, total)
+
+    def _render_progress(self, state: CollabState, total: int) -> None:
+        counts = state.status_counts()
+        marked = sum(counts.values())
+        self._add_row("PROGRESS", "", "neutral", header=True)
+        for status, label, color in (
+            ("done", "Done", "green"),
+            ("review", "Review", "yellow"),
+            ("needs_fix", "Needs fix", "red"),
+            ("skip", "Skip", "neutral"),
+        ):
+            n = counts.get(status, 0)
+            if n or status == "done":
+                pct = f"  ({round(n / total * 100)}%)" if total else ""
+                self._add_row(label, f"{n}{pct}", color if n else "neutral")
+        self._add_row("Todo", str(max(0, total - marked)))
+
+        people = state.annotators()
+        if not people:
+            return
+        self._add_row("ANNOTATORS", "", "neutral", header=True)
+        for who in sorted(people):
+            c = people[who]
+            name = f"{who} (me)" if who == self._me else who
+            value = f"{c.get('done', 0)} done  ·  {c.get('claimed', 0)} claimed"
+            tip = (
+                f"{who}: {c.get('done', 0)} done, {c.get('review', 0)} review, "
+                f"{c.get('skip', 0)} skip, {c.get('needs_fix', 0)} needs fix; "
+                f"{c.get('claimed', 0)} image(s) claimed"
+            )
+            self._add_row(name, value, "neutral", tooltip=tip)
 
     def _render_classes(self, idx: DatasetIndex) -> None:
         counts = idx.class_counts()

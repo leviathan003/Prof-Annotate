@@ -58,6 +58,7 @@ class SessionController(QObject):
         self.dirty_map[ann.image_path] = ann
         self._w.json_editor.set_annotations(ann)
         self._w.file_explorer.mark_unsaved(ann.image_path)
+        self._w.collab.on_edit(ann.image_path)
         if self._root:
             self.schedule_flush()
 
@@ -76,6 +77,7 @@ class SessionController(QObject):
             classes=class_histogram(i.class_id for i in ann.instances),
         )
         self._w.stats_panel.refresh()
+        self._w.scm.on_saved()
 
     def autosave_current(self, *, block_on_invalid: bool = True) -> bool:
         """Write the canvas's unsaved edits before it shows something else.
@@ -107,6 +109,12 @@ class SessionController(QObject):
 
         from profannotate.core.annotation.writer import write_label_file
 
+        if not canvas.confirm_overwrite():
+            # The label changed on disk (a sync, another program) and the
+            # annotator chose to keep that version: the edits stay unsaved.
+            self.dirty_map[ann.image_path] = ann
+            w.file_explorer.mark_unsaved(ann.image_path)
+            return True
         if not write_label_file(ann, canvas.num_keypoints):
             self.dirty_map[ann.image_path] = ann
             w.file_explorer.mark_unsaved(ann.image_path)
