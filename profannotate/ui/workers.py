@@ -196,25 +196,37 @@ class _PoolTask(QRunnable):
 
 
 class _PoolRelay(_Relay):
-    """A _Relay that lets itself go once its task has reported."""
+    """A _Relay that lets itself go once its task has reported. With an
+    `owner`, the callbacks are skipped once that object is destroyed (a
+    status read can finish after its window has gone)."""
 
-    def __init__(self, on_done, on_error) -> None:
+    def __init__(self, on_done, on_error, owner=None) -> None:
         super().__init__(on_done, on_error)
+        self._owner = owner
         self.signals = _PoolSignals()
         self.signals.done.connect(self.done)
         self.signals.failed.connect(self.failed)
 
+    def _owner_gone(self) -> bool:
+        if self._owner is None:
+            return False
+        import shiboken6
+
+        return not shiboken6.isValid(self._owner)
+
     @Slot(object)
     def done(self, result) -> None:
         try:
-            super().done(result)
+            if not self._owner_gone():
+                super().done(result)
         finally:
             self._release()
 
     @Slot(str)
     def failed(self, message: str) -> None:
         try:
-            super().failed(message)
+            if not self._owner_gone():
+                super().failed(message)
         finally:
             self._release()
 
@@ -232,8 +244,11 @@ def run_in_pool(
     fn: Callable[[], Any],
     on_done: Callable[[Any], None] | None = None,
     on_error: Callable[[str], None] | None = None,
+    *,
+    owner: QObject | None = None,
 ) -> None:
-    """Run a short `fn()` on the global pool; callbacks on the GUI thread."""
-    relay = _PoolRelay(on_done, on_error)
+    """Run a short `fn()` on the global pool; callbacks on the GUI thread,
+    skipped if `owner` (usually the window) was destroyed meanwhile."""
+    relay = _PoolRelay(on_done, on_error, owner)
     _pool_relays.add(relay)
     QThreadPool.globalInstance().start(_PoolTask(fn, relay.signals))

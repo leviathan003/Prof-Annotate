@@ -10,6 +10,6 @@ Icon=io.github.leviathan003.ProfAnnotate
 Terminal=false
 StartupNotify=true
 StartupWMClass=io.github.leviathan003.ProfAnnotate
-Categories=Graphics;Science;Development;
+Categories=Graphics;2DGraphics;RasterGraphics;
 Keywords=annotation;annotate;label;labeling;yolo;pose;keypoints;segmentation;bounding box;dataset;
 X-ProfAnnotate-Version=@VERSION@

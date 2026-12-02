@@ -21,7 +21,7 @@ from profannotate.config.constants import (
     HANDLE_TR,
 )
 from profannotate.core.annotation.models import BBox
-from profannotate.utils.color import class_color
+from profannotate.utils.color import class_color, token_color
 
 # Re-export for legacy `from profannotate.ui.overlays.bbox_overlay import HANDLE_*` callers.
 __all__ = [
@@ -61,15 +61,15 @@ def _shared():
     if not _SHARED:
         font = QFont()
         font.setPointSizeF(8.5)
-        handle_pen = QPen(QColor("#000000"), 0.8)
+        handle_pen = QPen(token_color("handle_outline"), 0.8)
         handle_pen.setCosmetic(True)
-        violated = QColor("#FF4444")
-        violated_fill = QColor("#FF4444")
+        violated = QColor(token_color("danger"))
+        violated_fill = QColor(token_color("danger"))
         violated_fill.setAlpha(30)
         _SHARED.update(
             font=font,
             handle_pen=handle_pen,
-            handle_brush=QBrush(QColor("#FFFFFF")),
+            handle_brush=QBrush(token_color("handle")),
             violated=violated,
             violated_fill_brush=QBrush(violated_fill),
             no_brush=QBrush(Qt.BrushStyle.NoBrush),

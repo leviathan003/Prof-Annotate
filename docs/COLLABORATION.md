@@ -34,7 +34,7 @@ conflict; `merge=union` covers the case of one person on two machines.
 
 ## Sharing a dataset (once)
 
-1. Open the dataset, open **Source Control** in the right-hand inspector and
+1. Open the dataset, open the **Git** tab in the right-hand inspector and
    click **Share this dataset**. The app runs `git init` (unless the dataset is
    already in a repository), creates `.profannotate/`, `.gitignore` and
    `.gitattributes`, removes the machine path from `data.yaml`, fingerprints
@@ -57,7 +57,7 @@ Put the images somewhere every annotator can reach.
 3. Set your name and email under **Settings → General** (they default to your
    git identity). They name your log file and author your commits.
 
-**Link images…**, **Verify** and **New manifest** in the Source Control tab
+**Link images…**, **Verify** and **New manifest** in the Git tab
 redo these steps at any time.
 
 ## Marking progress
@@ -87,6 +87,10 @@ redo these steps at any time.
 
 ## Syncing
 
+Everything below happens in the inspector's **Git** tab: the branch and how far it is ahead of or behind the remote, the generated commit message, Sync, and a log of what happened. On a shared dataset the explorer's status chips count each progress mark, and **Next todo** in the navigation strip walks through your batch.
+
+![A shared dataset: the Git tab, status chips and progress](./images/git-tab.jpg)
+
 **Sync** saves the canvas, then:
 
 1. checks every changed label: it must parse and match `data.yaml`'s
@@ -99,27 +103,42 @@ redo these steps at any time.
 Pulled changes appear at once: changed labels update the explorer, the stats
 and (if it has no unsaved edits) the canvas; other annotators' marks show up;
 a changed `data.yaml` reloads the dataset. A `git pull` made in a terminal
-is picked up the same way.
+is picked up the same way. If someone else pushed while you were syncing, the
+push is refused and the next Sync pulls their work first.
 
 **Commit** commits without pulling or pushing, for working offline; the next
 Sync sends everything.
 
 ## Conflicts
 
-When you and someone else changed the same label, the pull stops and the
-Source Control tab lists the file. For each one:
+When you and someone else changed the same file, the pull stops and the
+Git tab lists it. For each one:
 
 - **Keep mine** or **Take theirs**, or
 - **Open on canvas**: your version is shown with theirs drawn over it. `Enter`
   takes theirs, `Esc` keeps yours; edit as needed and `Ctrl+S` saves the merge.
 
-Then **Continue sync**. **Abort** undoes the pull and keeps your commits.
+Then **Continue sync**; while any file still holds both versions, Continue
+says so and keeps the list open. **Abort** undoes the pull and keeps your
+commits.
+
+![A conflict: your version with theirs drawn over it](./images/conflict.jpg)
+
+- **`data.yaml` in conflict:** it isn't a label, so keep yours or take
+  theirs. The dataset reloads with the new classes and keypoints once it is
+  settled, never from the file while it holds both versions.
+- **The app closed mid-conflict** (crash, power cut): reopening the dataset
+  shows the same conflict list with Continue and Abort.
+- **Deleted on one side, edited on the other:** keep mine restores your
+  edit; take theirs takes the deletion.
 
 ## History
 
 The **History** tab lists the commits that changed the current image's label.
 Pick one to draw that version over the canvas (instances are paired by their
 boxes); `Enter` restores it as one undoable edit, `Esc` closes it.
+
+![History: a past version over the canvas](./images/history.jpg)
 
 ## Labels changed outside the app
 
@@ -142,3 +161,7 @@ committed) and offers to create the empty label files some tools expect.
   junctions), copy or mount the images at `dataset/images` instead.
 - Timestamps decide which mark wins when two annotators mark the same image,
   so keep machine clocks roughly right.
+
+---
+
+<sub>Photos in these screenshots come from public datasets: WIDER FACE (CC BY-NC-ND 4.0) and OCHuman (image rights remain with their sources). They are shown to illustrate the app.</sub>

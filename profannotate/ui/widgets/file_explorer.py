@@ -42,11 +42,14 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QBrush, QColor, QFont, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QStackedWidget,
     QStyledItemDelegate,
     QTreeView,
@@ -54,13 +57,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from profannotate.config.constants import (
-    COLOR_ANNOTATED,
-    COLOR_PARTIAL,
-    COLOR_UNANNOTATED,
-)
 from profannotate.core.collab.events import CollabState
 from profannotate.core.dataset.loader import ClassHist, DatasetIndex, ImageEntry
+from profannotate.ui.theme import tokens
+from profannotate.ui.widgets.empty_state import EmptyState
 
 _GROUP = 0xFFFFFFFFFFFFFFFF  # sentinel for top-level group nodes
 _GROUP_ORDER = ("train", "val")
@@ -131,14 +131,14 @@ def short_annotator(annotator: str) -> str:
 
 NO_FILTER = ExplorerFilter()
 
-_BRUSH_GROUP = QBrush(QColor("#E0E0E0"))
-_BRUSH_ANNOTATED = QBrush(QColor(COLOR_ANNOTATED))
-_BRUSH_PARTIAL = QBrush(QColor(COLOR_PARTIAL))
-_BRUSH_UNANNOTATED = QBrush(QColor(COLOR_UNANNOTATED))
+_BRUSH_GROUP = QBrush(QColor(tokens.color("status_group")))
+_BRUSH_ANNOTATED = QBrush(QColor(tokens.color("status_annotated")))
+_BRUSH_PARTIAL = QBrush(QColor(tokens.color("status_partial")))
+_BRUSH_UNANNOTATED = QBrush(QColor(tokens.color("status_unannotated")))
 _BRUSH_STATUS = {
-    "review": QBrush(QColor("#B48CFF")),
-    "skip": QBrush(QColor("#7A7A7A")),
-    "needs_fix": QBrush(QColor("#FF9F43")),
+    "review": QBrush(QColor(tokens.color("status_review"))),
+    "skip": QBrush(QColor(tokens.color("status_skip"))),
+    "needs_fix": QBrush(QColor(tokens.color("status_needs_fix"))),
 }
 
 
@@ -417,8 +417,8 @@ class _FileModel(QAbstractItemModel):
                 name, entries = self._groups[index.row()]
                 if self._filter.active:
                     total = len(self._index.split_entries(name))
-                    return f"|--{name.upper()}  [{len(entries)}/{total}]"
-                return f"|--{name.upper()}  [{len(entries)}]"
+                    return f"{name.upper()}  {len(entries):,} of {total:,}"
+                return f"{name.upper()}  {len(entries):,}"
             if role == Qt.ItemDataRole.ForegroundRole:
                 return _BRUSH_GROUP
             if role == Qt.ItemDataRole.FontRole:
@@ -434,12 +434,13 @@ class _FileModel(QAbstractItemModel):
         st = c.state.images.get(c.key(entry.image_path)) if c is not None else None
         if role == Qt.ItemDataRole.DisplayRole:
             name = os.path.basename(entry.image_path)
+            branch = "├─ "  # the same on every row: rows stream in, a "last" one would go stale
             if st is None:
-                return f"|-{name}"
+                return f"{branch}{name}"
             owner = ""
             if st.claimed_by:
                 owner = "  @me" if st.claimed_by == c.me else f"  @{short_annotator(st.claimed_by)}"
-            return f"|-{_GLYPH.get(st.status, '')}{name}{owner}"
+            return f"{branch}{_GLYPH.get(st.status, '')}{name}{owner}"
         if role == Qt.ItemDataRole.ForegroundRole:
             if entry.image_path in self._unsaved:
                 return _BRUSH_PARTIAL
@@ -515,6 +516,63 @@ class _FilterEdit(QLineEdit):
         super().keyPressEvent(event)
 
 
+# (status, label) of the chips; None = any mark.
+_CHIPS: tuple[tuple[Optional[str], str], ...] = (
+    (None, "All"),
+    ("todo", "Todo"),
+    ("done", "Done"),
+    ("review", "Review"),
+    ("needs_fix", "Fix"),
+    ("skip", "Skip"),
+)
+
+
+class _StatusChips(QWidget):
+    """One-of chips filtering by progress mark, each with its live count
+    (plan 4.1). Shared datasets only: elsewhere every image is todo."""
+
+    changed = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(3)
+        grid.setVerticalSpacing(3)
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self.chips: dict[Optional[str], QPushButton] = {}
+        for n, (status, label) in enumerate(_CHIPS):
+            chip = QPushButton(label)
+            chip.setObjectName("status_chip")
+            chip.setProperty("status", status or "any")
+            chip.setCheckable(True)
+            chip.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setToolTip(f"List {label.lower()} images" if status else "List every image")
+            self._group.addButton(chip)
+            grid.addWidget(chip, n // 3, n % 3)
+            self.chips[status] = chip
+        self.chips[None].setChecked(True)
+        self._group.buttonClicked.connect(lambda _b: self.changed.emit())
+
+    def status(self) -> Optional[str]:
+        for status, chip in self.chips.items():
+            if chip.isChecked():
+                return status
+        return None
+
+    def set_status(self, status: Optional[str]) -> None:
+        self.chips.get(status, self.chips[None]).setChecked(True)
+
+    def set_counts(self, counts: Optional[dict], total: int) -> None:
+        counts = counts or {}
+        todo = max(0, total - sum(counts.values()))
+        for status, label in _CHIPS:
+            n = total if status is None else todo if status == "todo" else counts.get(status, 0)
+            self.chips[status].setText(f"{label} {n:,}")
+
+
 class FileExplorer(QFrame):
     file_selected = Signal(object)  # ImageEntry
     open_folder_requested = Signal()  # kept for external callers
@@ -549,11 +607,15 @@ class FileExplorer(QFrame):
         # ── Stacked: placeholder hint  ←→  tree ───────────────────────────────
         self._stack = QStackedWidget()
 
-        # Page 0 — empty placeholder shown before any dataset is opened
-        hint_page = QWidget()
-        hint_layout = QVBoxLayout(hint_page)
-        hint_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint_layout.setSpacing(6)
+        # Page 0 — empty state shown before any dataset is opened
+        hint_page = EmptyState(
+            "folder",
+            "No dataset open",
+            "Ctrl+O opens a dataset folder.",
+            actions=(("open", "Open dataset", "folder"),),
+        )
+        hint_page.action_triggered.connect(lambda _a: self.open_folder_requested.emit())
+        self.empty_state = hint_page
 
         # Page 1 — tree view
         self._tree = _ExplorerTree()
@@ -609,19 +671,11 @@ class FileExplorer(QFrame):
         row.addWidget(self._count_label)
         col.addLayout(row)
 
+        self._status_chips = _StatusChips()
+        col.addWidget(self._status_chips)
+
         row2 = QHBoxLayout()
         row2.setSpacing(4)
-        self._status_combo = QComboBox()
-        self._status_combo.setObjectName("explorer_filter_combo")
-        for text, status in (
-            ("Any mark", None),
-            ("Todo", "todo"),
-            ("Done", "done"),
-            ("Review", "review"),
-            ("Skip", "skip"),
-            ("Needs fix", "needs_fix"),
-        ):
-            self._status_combo.addItem(text, status)
         self._claim_combo = QComboBox()
         self._claim_combo.setObjectName("explorer_filter_combo")
         for text, claim in (
@@ -631,10 +685,15 @@ class FileExplorer(QFrame):
             ("Claimed by others", CLAIM_OTHERS),
         ):
             self._claim_combo.addItem(text, claim)
-        row2.addWidget(self._status_combo)
         row2.addWidget(self._claim_combo)
         row2.addStretch()
-        col.addLayout(row2)
+        self._collab_row = QWidget()
+        self._collab_row.setLayout(row2)
+        row2.setContentsMargins(0, 0, 0, 0)
+        col.addWidget(self._collab_row)
+        # Marks and claims exist on shared datasets only.
+        self._status_chips.hide()
+        self._collab_row.hide()
 
         # Typing is debounced so a 100k-row refilter doesn't run per key.
         self._filter_timer = QTimer(self)
@@ -646,7 +705,7 @@ class FileExplorer(QFrame):
         self._filter_edit.escaped.connect(self.filter_finished)
         self._split_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
         self._label_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
-        self._status_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
+        self._status_chips.changed.connect(self._apply_filter)
         self._claim_combo.currentIndexChanged.connect(lambda _i: self._apply_filter())
         return bar
 
@@ -695,11 +754,17 @@ class FileExplorer(QFrame):
     def set_collab(self, collab: Optional[CollabView]) -> None:
         """Show progress marks and claims from `collab` (None: none)."""
         self._collab = collab
+        self._status_chips.setVisible(collab is not None)
+        self._collab_row.setVisible(collab is not None)
         if self._model is not None:
             self._model.set_collab(collab)
             self._update_count()
             if self._current_path is not None:
                 self._select_path(self._current_path)
+
+    def set_status_counts(self, counts: Optional[dict], total: int) -> None:
+        """Counts on the status chips (StatsPanel.status_counts_changed)."""
+        self._status_chips.set_counts(counts, total)
 
     def refresh_marks(self, image_paths: Optional[Iterable[str]] = None) -> None:
         """Marks changed for these images (all when None): repaint their rows.
@@ -795,7 +860,7 @@ class FileExplorer(QFrame):
             text=self._filter_edit.text().strip(),
             split=self._split_combo.currentData(),
             label=self._label_combo.currentData() or LABEL_ANY,
-            status=self._status_combo.currentData(),
+            status=self._status_chips.status(),
             claim=self._claim_combo.currentData() or CLAIM_ANY,
         )
 
@@ -804,7 +869,7 @@ class FileExplorer(QFrame):
             self._filter_edit,
             self._split_combo,
             self._label_combo,
-            self._status_combo,
+            self._status_chips,
             self._claim_combo,
         )
         for w in widgets:
@@ -813,7 +878,7 @@ class FileExplorer(QFrame):
             self._filter_edit.setText(filt.text)
             self._split_combo.setCurrentIndex(max(0, self._split_combo.findData(filt.split)))
             self._label_combo.setCurrentIndex(max(0, self._label_combo.findData(filt.label)))
-            self._status_combo.setCurrentIndex(max(0, self._status_combo.findData(filt.status)))
+            self._status_chips.set_status(filt.status)
             self._claim_combo.setCurrentIndex(max(0, self._claim_combo.findData(filt.claim)))
         finally:
             for w in widgets:

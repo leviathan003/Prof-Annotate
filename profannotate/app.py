@@ -151,22 +151,84 @@ def _dpi_font_size(app) -> int:
     return base_pt
 
 
+SPLASH_MIN_MS = 600  # the splash is readable, never a fixed delay on top of the build
+
+_USAGE = """usage: ProfAnnotate [--version | --self-test | --integrate | --remove-integration]
+
+Without an option the app starts.
+  --self-test           check the model, image decoding and Qt load (no window)
+On Linux:
+  --integrate           add the menu entry and icon now (install.sh runs this)
+  --remove-integration  remove them, and stop adding them on start"""
+
+
+def _cli(argv: list[str]) -> int | None:
+    """Commands that run without the GUI; None means start the app."""
+    args = [a for a in argv if a.startswith("-")]
+    if not args:
+        return None
+    from profannotate.config.constants import APP_NAME, APP_VERSION
+
+    if args[0] in ("-h", "--help"):
+        print(_USAGE)
+        return 0
+    if args[0] in ("-V", "--version"):
+        print(f"{APP_NAME} {APP_VERSION}")
+        return 0
+    if args[0] == "--self-test":
+        from profannotate import selftest
+
+        return selftest.run()
+    if args[0] in ("--integrate", "--remove-integration"):
+        from profannotate.utils import desktop_integration as di
+        from profannotate.utils import settings
+
+        if not di.supported():
+            print("Desktop integration is for Linux; Windows reads the exe's own icon.")
+            return 1
+        if args[0] == "--integrate":
+            try:
+                written = di.install()
+            except OSError as exc:
+                print(f"Could not write the menu entry: {exc}", file=sys.stderr)
+                return 1
+            settings.set("integration/enabled", True)
+            print(f"Menu entry: {di.desktop_file()} ({len(written)} files)")
+        else:
+            removed = di.uninstall()
+            settings.set("integration/enabled", False)
+            print(f"Removed {len(removed)} file(s); the app won't add them again on start.")
+        return 0
+    # Unknown options (Qt's own, like -platform) go to the QApplication.
+    return None
+
+
+def _prune_old_unpacks_in_background() -> None:
+    import threading
+
+    from profannotate.utils.paths import prune_old_unpacks
+
+    threading.Thread(target=prune_old_unpacks, name="prune-unpacks", daemon=True).start()
+
+
 def main() -> int:
     _setup_paths()
+    code = _cli(sys.argv[1:])
+    if code is not None:
+        return code
 
     from profannotate.utils.logger import is_packaged
 
     if is_packaged():
         _redirect_output_to_launch_log()
     _configure_runtime_env()
-    _preload_pil()
 
+    from PySide6.QtCore import QTimer
     from PySide6.QtGui import QFont, QFontDatabase
     from PySide6.QtWidgets import QApplication
 
     from profannotate.config.constants import (
         FONTS_DIR,
-        STYLES_DIR,
         WINDOW_MIN_HEIGHT,
         WINDOW_MIN_WIDTH,
     )
@@ -229,35 +291,35 @@ def main() -> int:
         base_font.setWeight(QFont.Weight.Medium)
         app.setFont(base_font)
 
-    # Apply QSS theme — scale font-size declarations to match the chosen base.
-    qss_path = STYLES_DIR / "dark_theme.qss"
-    if qss_path.exists():
-        import re
+    # The stylesheet is rendered from the design tokens at this UI scale
+    # (profannotate/ui/theme, assets/styles/theme.qss.tmpl).
+    from profannotate.ui.theme import apply_theme
 
-        qss_text = qss_path.read_text(encoding="utf-8")
-
-        def _scale_px(match: "re.Match[str]") -> str:
-            px = int(match.group(1))
-            return f"font-size: {max(8, round(px * scale))}px"
-
-        qss_text = re.sub(r"font-size:\s*(\d+)px", _scale_px, qss_text)
-        app.setStyleSheet(qss_text)
+    apply_theme(app, scale)
 
     from profannotate.utils.desktop_integration import auto_integrate
 
     auto_integrate()  # packaged Linux binary: menu entry + icon, first run
 
     from profannotate.ui.dialogs.splash_screen import SplashScreen
-    from profannotate.ui.main_window import MainWindow
     from profannotate.ui.prof_watcher import install_prof_watcher
 
     # Holds a hard reference so Qt doesn't garbage-collect the filter.
     _prof_watcher = install_prof_watcher(app)  # noqa: F841
 
+    # The splash goes up first and the window is built behind it: the
+    # annotator sees Prof. at once instead of waiting on a blank screen, and
+    # the window shows as soon as it is ready (the splash stays at least
+    # SPLASH_MIN_MS so it can be read, instead of a fixed wait after the build).
+    splash = SplashScreen(duration_ms=SPLASH_MIN_MS)
+    splash.start()
+    # Behind the splash, still before any worker thread exists.
+    _preload_pil()
+
+    from profannotate.ui.main_window import MainWindow
+
     window = MainWindow()
     window.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
-
-    splash = SplashScreen(duration_ms=1400)
 
     def _reveal_main_window() -> None:
         window.show()
@@ -265,8 +327,10 @@ def main() -> int:
         window.activateWindow()
         # Tutorial fires only on first run (or via the in-app replay button).
         window.maybe_show_first_run_tutorial()
+        if is_packaged():  # unpacks of older builds, later and off the GUI thread
+            QTimer.singleShot(15_000, _prune_old_unpacks_in_background)
 
-    splash.start(on_dismiss=_reveal_main_window)
+    splash.finish(_reveal_main_window)
 
     return app.exec()
 

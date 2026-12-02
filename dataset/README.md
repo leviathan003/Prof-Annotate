@@ -16,7 +16,7 @@ use: `python main.py`, then open this folder.
 Tests copy this folder to a temp dir (`sample_dataset` fixture) and never write
 here. Regenerate with:
 
-    python scripts/make_fixture_dataset.py /path/to/finetune/19kpts_tune
+    python tools/make_fixture_dataset.py /path/to/finetune/19kpts_tune
 
 ## Provenance
 

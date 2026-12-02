@@ -1,8 +1,8 @@
 # Create New Dataset
 
-To create a new dataset, the annotator clicks on the Create New Dataset button on the top left of the top panel,
+To create a new dataset, click **New dataset** at the top left of the top bar (or `Ctrl+Shift+N`). Prof.'s wizard then walks through the choices below, one page at a time.
 
-![App Screenshot](./images/create-btn-arrow.png)
+![The dataset wizard](./images/wizard.png)
 
 ## Steps to create a new dataset:
 
@@ -14,13 +14,9 @@ To create a new dataset, the annotator clicks on the Create New Dataset button o
 
 4. After choosing their desired set of keypoints, the annotator is asked if they wish to manually annotate or auto annotate the task in the dataset. If chosen to auto annotate the yolo11n-segpose model will auto annotate the images, however only the selected choice of modalities will be saved in the label files.
 
-5. After proceeding with their choices of modalities and if they select keypoints amongst them, the annotator is asked of the keypoints they wish to annotate, they can choose from the 133 keypoints (17-BODY KEYPOINTS, 68-FACE KEYPOINTS, 21-HAND KEYPOINTS AND 6 FEET KEYPOINTS). Else if they do not choose to annotate keypoints they are directed to the auto annotation choice popup directly.
+5. After this they are asked about the train-val split, which by default is 80-20. The annotator may adjust this to their liking and the dataset will be split into train and val subsets accordingly.
 
-6. After choosing their desired set of keypoints, the annotator is asked if they wish to manually annotate or auto annotate the task in the dataset. If chosen to auto annotate the yolo11n-segpose model will auto annotate the images, however only the selected choice of modalities will be saved in the label files. Additionally the annotator may choose to manually annotate themselves as well.
-
-7. After this they are asked about the train-val split, which by default is 80-20. The annotator may adjust this to their liking and the dataset will be split into train and val subsets accordingly.
-
-8. After confirming all of the details, the annotator, is asked to confirm the set of choices that they have made, they may cancel and provide their input again or else when they press on the proceed button, Professor Annotate starts preparing the dataset for annotation.
+6. After confirming all of the details, the annotator, is asked to confirm the set of choices that they have made, they may cancel and provide their input again or else when they press on the proceed button, Professor Annotate starts preparing the dataset for annotation.
 
 ## Completion:
 

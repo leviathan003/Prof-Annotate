@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 from profannotate.config.constants import KEYPOINT_SNAP_RADIUS_PX
 from profannotate.config.skeleton import connections_for, get_active_schema
 from profannotate.core.annotation.models import Keypoint
-from profannotate.utils.color import keypoint_color, skeleton_color
+from profannotate.utils.color import keypoint_color, skeleton_color, token_color
 
 _KPT_RADIUS = 3.0
 _SELECTED_RADIUS = 4.5
@@ -96,7 +96,7 @@ class KeypointOverlay(QGraphicsItem):
         # Keypoint dots — share the outline pen + label pen + label font.
         outline_pen = QPen(QColor(0, 0, 0, 180), 0.8)
         outline_pen.setCosmetic(True)
-        label_pen = QPen(QColor("#FFFFFF"))
+        label_pen = QPen(token_color("label_text"))
         label_pen.setCosmetic(True)
         label_font: QFont | None = None  # built lazily only if a dot is selected
 

@@ -52,6 +52,7 @@ def _button(text: str, name: str = "arcane_button_dim", tip: str = "") -> QPushB
     # The inspector can be narrow: buttons take the width they are given
     # instead of widening the panel past its column.
     btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    btn.setProperty("compact", True)  # tighter padding: the labels fit the column
     if tip:
         btn.setToolTip(tip)
     return btn

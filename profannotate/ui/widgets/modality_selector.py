@@ -6,7 +6,7 @@ Emits modalities_changed(set[Modality]) on every toggle.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 from profannotate.core.annotation.models import Modality
@@ -18,7 +18,7 @@ class ModalitySelector(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
 
         self._buttons: dict[Modality, QPushButton] = {}
@@ -34,11 +34,11 @@ class ModalitySelector(QWidget):
             btn.setCheckable(True)
             btn.setChecked(True)
             btn.toggled.connect(self._on_toggle)
-            btn.setToolTip(f"Toggle {label} visibility  Ctrl+{1 + list(self._buttons).__len__()}")
+            btn.setToolTip(f"Show or hide {label}  (Ctrl+{1 + len(self._buttons)})")
+            btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             layout.addWidget(btn)
             self._buttons[modality] = btn
-
-        layout.addStretch()
 
     def _on_toggle(self) -> None:
         self.modalities_changed.emit(self.active_modalities())

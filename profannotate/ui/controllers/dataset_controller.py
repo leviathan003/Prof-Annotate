@@ -430,6 +430,11 @@ class DatasetController(QObject):
             old._stop = True
             if Path(old._root).resolve() == Path(root).resolve():
                 same_root.append(old.done)
+        if self.root is not None and Path(self.root).resolve() != Path(root).resolve():
+            # Another dataset: don't keep ~200 MB of model loaded for the old one.
+            from profannotate.core.inference.engine import release_shared_engine
+
+            release_shared_engine()
         w.session.leave_dataset(root)
         # Before the explorer changes: the resume point keeps its filter.
         w.collab.close()
@@ -510,6 +515,8 @@ class DatasetController(QObject):
         w.file_explorer.append_entries(chunk)
         w.stats_panel.refresh()
         w.progress.status(f"Indexed {index.total} images…", "active")
+        if w.nav.current_entry is not None:
+            w.nav.refresh_position()  # "1 / 2,000" grows with the index
         if w.nav.current_entry is None and index.entries:
             # First chunk: show the first image right away, or where the last
             # session ended if that image is already in.
@@ -785,4 +792,4 @@ class DatasetController(QObject):
             )
 
         w.status_bar.showMessage("⟳  Creating empty label files…")
-        run_in_pool(lambda: materialize_empty_labels(root), _done, w.report_error)
+        run_in_pool(lambda: materialize_empty_labels(root), _done, w.report_error, owner=w)

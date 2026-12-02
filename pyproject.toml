@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "profannotate"
-version = "2.0.0b1"
+version = "1.2.0"
 description = "Terminal-style GUI annotation tool for YOLO training data"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -62,6 +62,7 @@ markers = [
     "gui: needs a QApplication (runs offscreen)",
     "git: needs the git CLI; skipped when git is not installed",
     "bench: performance benchmark; excluded from the default CI run",
+    "realdata: needs PROFANNOTATE_REAL_DATASET (a real dataset copy); skipped otherwise",
 ]
 
 [tool.coverage.run]

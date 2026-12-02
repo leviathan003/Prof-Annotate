@@ -84,9 +84,9 @@ def horizontal_splitter_sizes(window_width: int) -> tuple[int, int, int]:
     proportional to the actual window width."""
     # Reserve fractions tuned to keep the canvas dominant at every size.
     if window_width >= 1600:
-        sidebar_pct, json_pct = 0.16, 0.18
+        sidebar_pct, json_pct = 0.18, 0.21  # room for the stats values and the Git tab
     elif window_width >= 1200:
-        sidebar_pct, json_pct = 0.18, 0.20
+        sidebar_pct, json_pct = 0.19, 0.22
     elif window_width >= 1000:
         sidebar_pct, json_pct = 0.20, 0.22
     else:
@@ -99,23 +99,20 @@ def horizontal_splitter_sizes(window_width: int) -> tuple[int, int, int]:
     return sidebar, canvas, json_w
 
 
-def right_splitter_sizes(window_height: int) -> tuple[int, int, int]:
-    """Return (yaml_h, prof_h, json_h) for the right vertical splitter.
-    Shorter windows give the JSON pane more share so it stays usable."""
-    # Take roughly: top_bar 32 + status_bar 22 ≈ 54 px reserved.
-    main_h = max(360, window_height - 54)
+def right_splitter_sizes(window_height: int) -> tuple[int, int]:
+    """Return (inspector_h, workshop_h) for the right vertical splitter.
+    Shorter windows give the inspector more share so it stays usable."""
+    # Take roughly: top_bar 36 + status_bar 22 ≈ 58 px reserved.
+    main_h = max(360, window_height - 58)
     if main_h >= 700:
-        yaml_pct, prof_pct = 0.22, 0.25
+        prof_pct = 0.22
     elif main_h >= 500:
-        yaml_pct, prof_pct = 0.20, 0.22
+        prof_pct = 0.2
     else:
-        # Very short — keep prof minimal, JSON gets the rest.
-        yaml_pct, prof_pct = 0.18, 0.20
-
-    yaml_h = max(110, int(main_h * yaml_pct))
-    prof_h = max(110, int(main_h * prof_pct))
-    json_h = max(180, main_h - yaml_h - prof_h - 6)
-    return yaml_h, prof_h, json_h
+        prof_pct = 0.18  # very short: Prof. minimal, the inspector gets the rest
+    prof_h = max(160, int(main_h * prof_pct))
+    inspector_h = max(220, main_h - prof_h - 3)
+    return inspector_h, prof_h
 
 
 def left_column_split(panel_height: int) -> tuple[int, int]:
@@ -124,36 +121,3 @@ def left_column_split(panel_height: int) -> tuple[int, int]:
     stats_h = max(90, int(h * 0.30))
     explorer_h = max(160, h - stats_h)
     return explorer_h, stats_h
-
-
-# ── Prof. portrait tier ──────────────────────────────────────────────────────
-
-
-def prof_portrait_tier(
-    *,
-    available_height: int = 0,
-    available_width: int = 0,
-    screen_info: Optional[ScreenInfo] = None,
-    prefer: str = "auto",
-) -> str:
-    """Pick which Prof portrait to render: 'compact' (the small portrait,
-    used everywhere) or 'tiny' (only where the small one can't fit).
-
-    `available_height` / `available_width` are the widget's allotted size
-    (use 0 for "no constraint"). `prefer="tiny"` asks for the tiny one;
-    any other value (including the old "full") means the small one.
-    """
-    del screen_info  # kept for callers; the screen no longer picks a bigger one
-    if prefer == "tiny":
-        return "tiny"
-    # A portrait can't be taller or wider than its container.
-    if available_height and available_height < 110:
-        return "tiny"
-    if available_width and available_width < 140:
-        return "tiny"
-    return "compact"
-
-
-def portrait_column_width(tier: str) -> int:
-    """Pixel width of the portrait column for a given tier."""
-    return {"compact": 150, "tiny": 96}.get(tier, 150)

@@ -15,7 +15,7 @@ else:
     _PACKAGE_ROOT = Path(__file__).resolve().parent.parent.parent
 
 APP_NAME = "Prof Annotate"
-APP_VERSION = "2.0.0-beta.1"
+APP_VERSION = "1.2.0"
 # Reverse-DNS application id. Must match, everywhere and exactly: the .desktop
 # file name, StartupWMClass, the Wayland app_id (QGuiApplication
 # .setDesktopFileName), the hicolor icon name, AppStream metainfo, the Flatpak
@@ -97,22 +97,9 @@ KEYPOINT_SNAP_RADIUS_PX = 8
 POLYGON_CLOSE_RADIUS_PX = 10
 ARROW_KEY_NUDGE_PX = 1
 
-COLOR_ANNOTATED = "#00FF88"
-COLOR_PARTIAL = "#FFD700"
-COLOR_UNANNOTATED = "#FF4444"
-
-CANVAS_BORDER_ANNOTATED = COLOR_ANNOTATED
-CANVAS_BORDER_UNSAVED = COLOR_PARTIAL
-CANVAS_BORDER_UNANNOTATED = COLOR_UNANNOTATED
-
-BBOX_COLOR = "#00CFFF"
-KEYPOINT_COLOR = "#FFD700"
-SKELETON_COLOR = "#FF8800"
-SEGMENTATION_COLOR = "#CC44FF"
+# Colours live in profannotate/ui/theme/tokens.py (plan 4.1); only the
+# overlay alphas stay here.
 SEGMENTATION_FILL_ALPHA = 60
-
-DIFF_OLD_COLOR = "#FF4444"
-DIFF_NEW_COLOR = "#00FF88"
 DIFF_OLD_ALPHA = 120
 DIFF_NEW_ALPHA = 120
 

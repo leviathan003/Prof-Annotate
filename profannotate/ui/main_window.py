@@ -12,13 +12,9 @@ from typing import Callable
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
     QLabel,
     QMainWindow,
-    QPushButton,
     QSplitter,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -47,15 +43,22 @@ from profannotate.ui.controllers.progress import ProgressHost
 from profannotate.ui.controllers.scm_controller import ScmController
 from profannotate.ui.controllers.session_controller import SessionController
 from profannotate.ui.dialogs.error_dialog import ErrorDialog
+from profannotate.ui.theme import icons
 from profannotate.ui.widgets.canvas import AnnotationCanvas
+from profannotate.ui.widgets.collapsible import CollapsiblePanel
+from profannotate.ui.widgets.compact_tabs import CompactTabWidget
 from profannotate.ui.widgets.file_explorer import FileExplorer
 from profannotate.ui.widgets.history_panel import HistoryPanel
+from profannotate.ui.widgets.instances_panel import InstancesPanel
 from profannotate.ui.widgets.json_editor import JsonEditor
 from profannotate.ui.widgets.modality_selector import ModalitySelector
+from profannotate.ui.widgets.nav_strip import NavStrip
 from profannotate.ui.widgets.prof_widget import ProfWidget
 from profannotate.ui.widgets.scm_panel import ScmPanel
 from profannotate.ui.widgets.stats_panel import StatsPanel
 from profannotate.ui.widgets.status_bar import StatusBar
+from profannotate.ui.widgets.tool_strip import ToolStrip
+from profannotate.ui.widgets.top_bar import TopBar
 from profannotate.ui.widgets.yaml_editor import YamlEditor
 from profannotate.utils import settings
 from profannotate.utils.logger import setup_logging
@@ -89,6 +92,9 @@ class MainWindow(QMainWindow):
     # ── UI construction ───────────────────────────────────────────────────────
 
     def _build_ui(self) -> None:
+        """Left: explorer (filter bar, status chips) over the stats. Centre:
+        tool strip, canvas, navigation and progress strip. Right: the tabbed
+        inspector over Prof.'s collapsible workshop (plan 4.1)."""
         central = QWidget()
         self.setCentralWidget(central)
         root_layout = QVBoxLayout(central)
@@ -103,27 +109,38 @@ class MainWindow(QMainWindow):
         left.setMinimumWidth(SIDEBAR_MIN_WIDTH)
 
         self.modality_selector = ModalitySelector()
+        self.tool_strip = ToolStrip(self.modality_selector)
         self.canvas = AnnotationCanvas()
-        center = _column(self.modality_selector, self.canvas, stretches=(0, 1))
+        self.nav_strip = NavStrip()
+        center = _column(self.tool_strip, self.canvas, self.nav_strip, stretches=(0, 1, 0))
 
-        self.json_editor = JsonEditor()
+        self.instances_panel = InstancesPanel(class_names=self._class_names)
         self.yaml_editor = YamlEditor()
-        self.prof_widget = ProfWidget()
+        self.json_editor = JsonEditor()
         self.history_panel = HistoryPanel()
         self.scm_panel = ScmPanel()
-        # The inspector: the selected instance, the image's label history,
-        # and source control for a shared dataset.
-        self.inspector = QTabWidget()
+        self.inspector = CompactTabWidget()
         self.inspector.setObjectName("inspector_tabs")
         self.inspector.setDocumentMode(True)
-        self.inspector.addTab(self.json_editor, "Label JSON")
-        self.inspector.addTab(self.history_panel, "History")
-        self.inspector.addTab(self.scm_panel, "Source Control")
-        self.right_splitter = QSplitter(Qt.Orientation.Vertical)
-        # Top → bottom: data.yaml · Prof.'s workshop · inspector tabs.
-        for i, (panel, stretch) in enumerate(
-            ((self.yaml_editor, 2), (self.prof_widget, 2), (self.inspector, 5))
+        self.inspector.setUsesScrollButtons(True)
+        self.inspector.setElideMode(Qt.TextElideMode.ElideNone)
+        self.inspector.tabBar().setDrawBase(False)
+        for panel, title, icon, tip in (
+            (self.instances_panel, "Instances", "list", "Instances on this image"),
+            (self.yaml_editor, "data.yaml", "file-code", "The dataset's data.yaml"),
+            (self.json_editor, "JSON", "braces", "Label JSON of the selected instance"),
+            (self.history_panel, "History", "history", "This label's history"),
+            (self.scm_panel, "Git", "branch", "Source Control: sync a shared dataset"),
         ):
+            _hide_section_header(panel)  # the tab names it
+            tab_icon = icons.icon(icon, color="gold_dim", active="parchment", checked="gold_bright")
+            self.inspector.add_compact_tab(panel, tab_icon, title, tip)
+
+        self.prof_widget = ProfWidget()
+        self.prof_widget.set_header_visible(False)
+        self.workshop = CollapsiblePanel("PROF.'S WORKSHOP", self.prof_widget)
+        self.right_splitter = QSplitter(Qt.Orientation.Vertical)
+        for i, (panel, stretch) in enumerate(((self.inspector, 5), (self.workshop, 2))):
             self.right_splitter.addWidget(panel)
             self.right_splitter.setStretchFactor(i, stretch)
             self.right_splitter.setCollapsible(i, False)
@@ -153,37 +170,17 @@ class MainWindow(QMainWindow):
         self.status_bar = StatusBar()
         self.setStatusBar(self.status_bar)
 
-    def _build_top_bar(self) -> QFrame:
-        bar = QFrame()
-        bar.setObjectName("top_bar")
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(10, 0, 10, 0)
-        layout.setSpacing(12)
-
-        self.create_btn = QPushButton("Create New Dataset")
-        self.create_btn.setObjectName("create_dataset_btn")
-        layout.addWidget(self.create_btn)
-        layout.addStretch()
-        title = QLabel(APP_NAME)
-        title.setObjectName("app_title")
-        layout.addWidget(title)
-        layout.addStretch()
-        for attr, text in (
-            ("tutorial_btn", "Tutorial"),
-            ("keybindings_btn", "Keybindings"),
-            ("settings_btn", "Settings"),
-            ("help_btn", "Help"),
-        ):
-            btn = QPushButton(text)
-            btn.setObjectName("help_btn")
-            layout.addWidget(btn)
-            setattr(self, attr, btn)
+    def _build_top_bar(self) -> TopBar:
+        self.top_bar = bar = TopBar()
+        for attr in ("create_btn", "open_btn", "tutorial_btn", "keybindings_btn", "settings_btn", "help_btn"):
+            setattr(self, attr, getattr(bar, attr))
         return bar
 
     # ── Wiring ────────────────────────────────────────────────────────────────
 
     def _connect_signals(self) -> None:
         self.create_btn.clicked.connect(self.dataset.create_dataset)
+        self.open_btn.clicked.connect(self.dataset.open_folder)
         self.tutorial_btn.clicked.connect(self.replay_tutorial)
         self.keybindings_btn.clicked.connect(self.show_keybindings)
         self.settings_btn.clicked.connect(self.show_settings)
@@ -213,6 +210,38 @@ class MainWindow(QMainWindow):
         self.modality_selector.modalities_changed.connect(canvas.set_visible_modalities)
         self.json_editor.annotation_edited.connect(self.session.on_json_edited)
         self.yaml_editor.yaml_saved.connect(self.dataset.on_yaml_saved)
+        self.yaml_editor.yaml_dirty_changed.connect(self.layout_ctl.on_yaml_dirty)
+
+        # The canvas's empty state and the strips around it.
+        canvas.open_dataset_requested.connect(self.dataset.open_folder)
+        canvas.create_dataset_requested.connect(self.dataset.create_dataset)
+        canvas.draw_mode_changed.connect(self.tool_strip.set_draw_mode)
+        canvas.position_changed.connect(self.nav_strip.set_position)
+        tools = self.tool_strip
+        tools.tool_requested.connect(canvas.toggle_draw_mode)
+        tools.auto_requested.connect(canvas.request_auto_annotate)
+        tools.undo_requested.connect(self.session.undo)
+        tools.redo_requested.connect(self.session.redo)
+        tools.save_requested.connect(canvas.save)
+        nav = self.nav_strip
+        nav.prev_requested.connect(self.nav.prev)
+        nav.next_requested.connect(self.nav.next)
+        nav.next_todo_requested.connect(self.collab.next_todo)
+        self.stats_panel.progress_changed.connect(nav.set_progress)
+        self.stats_panel.status_counts_changed.connect(explorer.set_status_counts)
+
+        # Instances tab: follows the canvas, and selects on it.
+        inst = self.instances_panel
+        canvas.image_loaded.connect(
+            lambda *_a: inst.set_annotations(canvas.annotations(), canvas.num_keypoints)
+        )
+        canvas.annotations_changed.connect(inst.annotations_changed)
+        canvas.instance_selected.connect(lambda _ann, idx: inst.set_selected(idx))
+        canvas.instance_deselected.connect(lambda: inst.set_selected(None))
+        inst.instance_clicked.connect(canvas.select_instance)
+        inst.instance_activated.connect(self.layout_ctl.open_instance_json)
+
+        self.workshop.collapsed_changed.connect(self.layout_ctl.on_workshop_collapsed)
 
     def _shortcut_handlers(self) -> dict[str, Callable[[], None]]:
         """A handler for every `window` action of the shortcut registry."""
@@ -248,6 +277,10 @@ class MainWindow(QMainWindow):
                 shortcut = QShortcut(QKeySequence(keys), self)
                 shortcut.activated.connect(lambda h=handlers[sc.action]: h())
                 self._shortcuts.append(shortcut)
+
+    def _class_names(self) -> dict:
+        index = getattr(getattr(self, "dataset", None), "index", None)
+        return index.class_names if index is not None else {}
 
     def _toggle_modality(self, modality: Modality) -> None:
         selector = self.modality_selector
@@ -319,6 +352,9 @@ class MainWindow(QMainWindow):
         self.yaml_editor.flush_if_dirty()  # data.yaml edits not yet Ctrl+S'd
         self.layout_ctl.save()
         self.canvas.prefetcher.shutdown()
+        from profannotate.core.inference.engine import release_shared_engine
+
+        release_shared_engine()  # the model kept warm between auto-annotations
         self.stats_panel.shutdown()
         self.stats_panel.clear()
         super().closeEvent(event)
@@ -333,3 +369,9 @@ def _column(*widgets: QWidget, stretches: tuple[int, ...]) -> QWidget:
     for widget, stretch in zip(widgets, stretches):
         layout.addWidget(widget, stretch=stretch)
     return box
+
+
+def _hide_section_header(panel: QWidget) -> None:
+    """Hide a panel's own "SECTION" header label (its inspector tab names it)."""
+    for label in panel.findChildren(QLabel, "section_header", Qt.FindChildOption.FindDirectChildrenOnly):
+        label.hide()

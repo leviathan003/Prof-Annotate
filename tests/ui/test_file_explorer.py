@@ -18,8 +18,8 @@ from PySide6.QtCore import QModelIndex, QPoint, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QStyleOptionViewItem
 
-from profannotate.config.constants import COLOR_ANNOTATED, COLOR_PARTIAL, COLOR_UNANNOTATED
 from profannotate.core.dataset.loader import DatasetIndex, ImageEntry
+from profannotate.ui.theme import tokens
 
 from .conftest import BBOX_YAML
 
@@ -66,7 +66,7 @@ def test_append_entries_inserts_rows(qapp, tmp_path) -> None:
 
     assert inserted == [(0, 0, 2), (1, 0, 0), (0, 3, 3)]
     assert not resets
-    assert model.data(model.index(0, 0)) == "|--TRAIN  [4]"
+    assert model.data(model.index(0, 0)) == "TRAIN  4"
     for e in idx.entries:  # the row is the entry's split position
         mi = model.index_for_path(e.image_path)
         assert mi.row() == e.split_pos and model.get_entry(mi) is e
@@ -263,9 +263,9 @@ def test_highlighted_row_keeps_its_status_colour(qapp, tmp_path) -> None:
     model.mark_unsaved("c.jpg")
     delegate = _StatusColourDelegate()
     for path, colour in (
-        ("a.jpg", COLOR_ANNOTATED),
-        ("b.jpg", COLOR_UNANNOTATED),
-        ("c.jpg", COLOR_PARTIAL),
+        ("a.jpg", tokens.color("status_annotated")),
+        ("b.jpg", tokens.color("status_unannotated")),
+        ("c.jpg", tokens.color("status_partial")),
     ):
         opt = QStyleOptionViewItem()
         delegate.initStyleOption(opt, model.index_for_path(path))
@@ -314,7 +314,7 @@ def test_model_filters_by_name_split_and_label(qapp, tmp_path) -> None:
     model.set_filter(ExplorerFilter(text="IMG_01"))  # case-insensitive substring
     assert _names(model, 0) == ["Img_010.jpg", "Img_011.jpg"]
     assert _names(model, 1) == []
-    assert model.data(model.index(0, 0)) == "|--TRAIN  [2/12]"
+    assert model.data(model.index(0, 0)) == "TRAIN  2 of 12"
     assert resets == [1], "one reset per filter change"
 
     model.set_filter(ExplorerFilter(label="labelled"))
@@ -330,7 +330,7 @@ def test_model_filters_by_name_split_and_label(qapp, tmp_path) -> None:
     assert _names(model, 0) == ["Img_004.jpg"]
 
     model.set_filter(ExplorerFilter())
-    assert len(_rows(model, 0)) == 12 and model.data(model.index(0, 0)) == "|--TRAIN  [12]"
+    assert len(_rows(model, 0)) == 12 and model.data(model.index(0, 0)) == "TRAIN  12"
 
 
 def test_filtered_rows_are_found_without_a_scan(qapp, tmp_path, monkeypatch) -> None:

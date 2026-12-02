@@ -319,6 +319,16 @@ WHOLEBODY_133 = KeypointSchema(
 
 SCHEMAS: dict[str, KeypointSchema] = {s.name: s for s in (BODY_19, WHOLEBODY_133)}
 
+# Dataset keypoint name -> the WholeBody-133 model keypoint that carries it,
+# for names the model calls differently. The 68-point face numbering runs from
+# the viewer's side: the subject's LEFT mouth corner is face-54. Checked
+# against the 19-keypoint labels: 18/18 photos, median error 0.009 vs 0.096
+# for the swapped pair.
+MODEL_NAME_ALIASES: dict[str, str] = {
+    "left_mouth": "face-54",
+    "right_mouth": "face-48",
+}
+
 _ACTIVE: KeypointSchema = WHOLEBODY_133
 
 

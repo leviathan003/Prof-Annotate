@@ -110,12 +110,28 @@ def output_name() -> str:
     return f"ProfAnnotate-linux-{arch}"
 
 
+UNPACK_DIR = "ProfAnnotate"
+
+
+def build_stamp() -> str:
+    """UTC time of this build, e.g. 20261129T171500."""
+    import time
+
+    return time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+
+
 def nuitka_args(icons: dict[str, Path], out_name: str) -> list[str]:
     version = read_constant("APP_VERSION")
     app_name = read_constant("APP_NAME")
     args = [
         "--standalone",
         "--onefile",
+        # Unpack once into the user cache and reuse it: without this every
+        # launch extracted ~200 MB to a fresh temp folder first. One folder
+        # per build, so a rebuilt binary never runs a stale unpack; the app
+        # prunes the older ones (utils/paths.prune_old_unpacks).
+        f"--onefile-tempdir-spec={{CACHE_DIR}}/{UNPACK_DIR}/{version}-{build_stamp()}",
+        "--onefile-cache-mode=cached",
         f"--output-dir={DIST}",
         f"--output-filename={out_name}",
         "--enable-plugin=pyside6",

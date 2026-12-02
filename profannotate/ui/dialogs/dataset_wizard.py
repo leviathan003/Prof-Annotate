@@ -23,7 +23,6 @@ from typing import Optional
 from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -37,7 +36,8 @@ from PySide6.QtWidgets import (
 
 from profannotate.config.skeleton import get_active_schema
 from profannotate.core.annotation.models import Modality
-from profannotate.ui.dialogs._parent import dialog_parent
+from profannotate.ui.dialogs.modality_prompt import modality_checkbox
+from profannotate.ui.dialogs.prof_dialog import ProfDialog
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +109,16 @@ def _reindex_keypoints_for_selection(
     from profannotate.config.skeleton import get_active_schema
     from profannotate.core.annotation.models import BBox
 
+    from profannotate.config.skeleton import MODEL_NAME_ALIASES
+
     schema = get_active_schema()
     name_to_orig: dict[str, int] = {v: k for k, v in schema.keypoint_names.items()}
-    orig_indices = [name_to_orig[n] for n in selected_kpt_names if n in name_to_orig]
+    # One slot per selected name, in order. A name the model doesn't know
+    # stays as an absent keypoint IN PLACE: dropping it shifted every later
+    # keypoint (and a mask's points) into the wrong fields of the label line.
+    orig_indices: list[int | None] = [
+        name_to_orig.get(n, name_to_orig.get(MODEL_NAME_ALIASES.get(n, ""))) for n in selected_kpt_names
+    ]
     is_subset = len(orig_indices) < schema.count
 
     skipped_masked = 0
@@ -120,7 +127,8 @@ def _reindex_keypoints_for_selection(
         new = copy.deepcopy(ann)
         if new.keypoints:
             new.keypoints = [
-                new.keypoints[i] if i < len(new.keypoints) else None for i in orig_indices
+                new.keypoints[i] if i is not None and i < len(new.keypoints) else None
+                for i in orig_indices
             ]
             if is_subset:
                 if new.mask is not None:
@@ -328,18 +336,15 @@ class _DatasetWorker(QObject):
         from profannotate.core.annotation.writer import (
             materialize_empty_labels,
         )
-        from profannotate.core.inference.engine import InferenceEngine
+        from profannotate.core.inference.engine import shared_engine
 
         # Guarantee the labels tree + an empty .txt per image up front.
         materialize_empty_labels(dest)
 
-        engine = InferenceEngine()
-        engine.load()
-        try:
+        # The model and threads from the settings; a mid-batch failure
+        # unloads the session (it must not stay resident).
+        with shared_engine() as engine:
             self._annotate_loop(engine, dest)
-        finally:
-            # A mid-batch failure must not leave the ONNX session resident.
-            engine.unload()
 
     def _annotate_loop(self, engine, dest: Path) -> None:
         from profannotate.core.annotation.models import ImageAnnotations, Modality
@@ -368,7 +373,7 @@ class _DatasetWorker(QObject):
                 continue
             h, w = rgb.shape[:2]
             raw = engine.run(rgb)
-            anns = postprocess(raw, w, h)
+            anns = postprocess(raw, w, h, with_masks=Modality.SEGMENTATION in self._modalities)
             filtered = filter_by_modality(anns, self._modalities)
 
             # Reindex keypoints to the selected subset if applicable
@@ -551,17 +556,15 @@ class _ModalityPage(_Page):
         self._checks: dict[Modality, QCheckBox] = {}
         specs = [
             # BBox is compulsory — keypoints and masks only ever exist alongside a
-            # box, so it is checked and locked (cannot be unselected).
-            (Modality.BBOX, "> Bounding Box (required)", "#00CFFF", True),
-            (Modality.KEYPOINTS, "> Keypoints", "#FFD700", False),
-            (Modality.SEGMENTATION, "> Segmentation Mask", "#CC44FF", False),
+            # box, so it is checked and locked (cannot be unselected). Each takes
+            # its overlay colour from the stylesheet (QCheckBox#modality_check).
+            (Modality.BBOX, "> Bounding Box (required)", True),
+            (Modality.KEYPOINTS, "> Keypoints", False),
+            (Modality.SEGMENTATION, "> Segmentation Mask", False),
         ]
-        for mod, label, color, locked in specs:
-            cb = QCheckBox(label)
-            cb.setChecked(True)
-            cb.setStyleSheet(f"color: {color};")
+        for mod, label, locked in specs:
+            cb = modality_checkbox(mod, label, locked)
             if locked:
-                cb.setEnabled(False)  # stays checked; user cannot deselect it
                 cb.setToolTip("A bounding box is required for every dataset.")
             self._layout.addWidget(cb)
             self._checks[mod] = cb
@@ -744,7 +747,7 @@ class _ExecutionPage(_Page):
 # ── Main wizard ───────────────────────────────────────────────────────────────
 
 
-class DatasetWizard(QDialog):
+class DatasetWizard(ProfDialog):
     dataset_ready = Signal(str)
 
     _PAGE_LABELS = 0
@@ -756,10 +759,8 @@ class DatasetWizard(QDialog):
     _PAGE_EXEC = 6
 
     def __init__(self, sources: list[Path], output_parent: Path, parent=None) -> None:
-        parent = dialog_parent(parent)  # never a parentless (tiled) window
-        super().__init__(parent, Qt.WindowType.FramelessWindowHint)
-        self.setModal(True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        # Each page draws its own scroll frame, so the dialog's is off.
+        super().__init__(parent, portrait=False, margins=(0, 0, 0, 0), framed=False)
         self.setMinimumWidth(640)
 
         self._sources = sources
@@ -775,11 +776,8 @@ class DatasetWizard(QDialog):
         self._selected_kpt_names: list[str] | None = None
         self._thread: Optional[QThread] = None
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-
         self._stack = QStackedWidget()
-        outer.addWidget(self._stack, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.body.addWidget(self._stack, alignment=Qt.AlignmentFlag.AlignCenter)
 
         multi = len(sources) > 1
         any_labels = any(i["has_labels"] for i in self._source_infos)
@@ -823,10 +821,16 @@ class DatasetWizard(QDialog):
         self._confirm_page.cancelled.connect(self.reject)
 
         start = self._PAGE_LABELS if self._show_label_page else self._PAGE_MOD
-        self._stack.setCurrentIndex(start)
+        self._goto(start)
 
     def _goto(self, idx: int) -> None:
+        """Show page `idx` with the dialog sized to it (a stack is otherwise
+        as tall as its tallest page: short pages floated in empty space)."""
         self._stack.setCurrentIndex(idx)
+        page = self._stack.widget(idx)
+        page.adjustSize()
+        self._stack.setFixedHeight(max(page.sizeHint().height(), page.minimumSizeHint().height()))
+        self.adjustSize()
 
     def _on_label_decisions(self, decisions: dict) -> None:
         self._label_decisions = decisions

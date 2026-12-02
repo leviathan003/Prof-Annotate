@@ -10,42 +10,24 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
 
+from profannotate.ui.theme import tokens as _tokens
+
 # ── Colour tokens (arcane palette) ───────────────────────────────────────────
-PROF_GOLD = "#D4AF37"
-PROF_GOLD_DIM = "#8A7128"
-PROF_VIOLET = "#9D4EDD"
-PROF_VIOLET_DEEP = "#3A1A55"
-PROF_TEAL = "#00CFA0"
-PROF_PARCHMENT = "#E8D5A0"
-PROF_INK = "#1A0F22"
-PROF_SHADOW = "#08040C"
+# Aliases of the design tokens (profannotate/ui/theme/tokens.py).
+PROF_GOLD = _tokens.color("gold")
+PROF_GOLD_DIM = _tokens.color("gold_dim")
+PROF_VIOLET = _tokens.color("violet")
+PROF_VIOLET_DEEP = _tokens.color("violet_deep")
+PROF_TEAL = _tokens.color("teal")
+PROF_PARCHMENT = _tokens.color("parchment")
+PROF_INK = _tokens.color("ink")
+PROF_SHADOW = _tokens.color("shadow")
 
 # ── ASCII pixel-art portrait ─────────────────────────────────────────────────
-# Rendered in a monospace label. The small portrait is the one Prof. wears
-# everywhere (the large one was dropped: it dominated every dialog); the tiny
-# one is only for spaces too cramped for the small one.
-PROF_PORTRAIT_SMALL = r"""
-        ✦
-       ▐█▌
-      ▐███▌
-     ▐█████▌
-    ▐███████▌
-  ████████████
-  ░░░░░░░░░░░░
-  ░  ◉     ◉ ░
-  ░      ▄   ░
-  ░   ╰────╯ ░
-  ░░░░░░░░░░░░
-   ▀▀▀▀▀▀▀▀▀▀
-  ▐██████████▌
-  ▐█ ✦════✦ █▌
-  ▐██████████▌
- ▐██▌╔══════╗▐██▌
- ▐██▌║◈◈◈◈◈◈║▐██▌
- ▐██▌╚══════╝▐██▌
-""".strip("\n")
-
-PROF_PORTRAIT_TINY = r"""
+# Rendered in a monospace label. Prof. wears this one portrait everywhere:
+# dialogs, splash, tutorial and his workshop (the larger ones were dropped,
+# the small one reads best at every size).
+PROF_PORTRAIT = r"""
   ▐█▌
  ▐███▌
  ░◉  ◉░
@@ -86,8 +68,8 @@ TUTORIAL_INTRO = (
 
 TUTORIAL_OUTRO = (
     "The tour is concluded, Annotator. The dataset is yours to shape.\n\n"
-    "Should you ever forget a binding, the Keybindings tome stands "
-    "ready in the top bar."
+    "Should you ever forget a binding, the Keys button in the top bar "
+    "opens the tome of every one."
 )
 
 
@@ -96,93 +78,6 @@ TUTORIAL_OUTRO = (
 # appears alive — blinking, focusing, casting. Every line is the same width.
 
 PROF_FRAMES: list[str] = [
-    # Frame A — normal
-    r"""
-        ✦
-       ▐█▌
-      ▐███▌
-     ▐█████▌
-    ▐███████▌
-  ████████████
-  ░░░░░░░░░░░░
-  ░  ◉     ◉ ░
-  ░      ▄   ░
-  ░   ╰────╯ ░
-  ░░░░░░░░░░░░
-   ▀▀▀▀▀▀▀▀▀▀
-  ▐██████████▌
-  ▐█ ✦════✦ █▌
-  ▐██████████▌
- ▐██▌╔══════╗▐██▌
- ▐██▌║◈◈◈◈◈◈║▐██▌
- ▐██▌╚══════╝▐██▌
-""".strip("\n"),
-    # Frame B — looking up
-    r"""
-        ✦
-       ▐█▌
-      ▐███▌
-     ▐█████▌
-    ▐███████▌
-  ████████████
-  ░░░░░░░░░░░░
-  ░  ◔     ◔ ░
-  ░      ▄   ░
-  ░   ╰────╯ ░
-  ░░░░░░░░░░░░
-   ▀▀▀▀▀▀▀▀▀▀
-  ▐██████████▌
-  ▐█ ✦════✦ █▌
-  ▐██████████▌
- ▐██▌╔══════╗▐██▌
- ▐██▌║◈◈◈◈◈◈║▐██▌
- ▐██▌╚══════╝▐██▌
-""".strip("\n"),
-    # Frame C — focused
-    r"""
-        ✦
-       ▐█▌
-      ▐███▌
-     ▐█████▌
-    ▐███████▌
-  ████████████
-  ░░░░░░░░░░░░
-  ░  ◎     ◎ ░
-  ░      ▄   ░
-  ░   ╰────╯ ░
-  ░░░░░░░░░░░░
-   ▀▀▀▀▀▀▀▀▀▀
-  ▐██████████▌
-  ▐█ ✦════✦ █▌
-  ▐██████████▌
- ▐██▌╔══════╗▐██▌
- ▐██▌║◈◈◈◈◈◈║▐██▌
- ▐██▌╚══════╝▐██▌
-""".strip("\n"),
-    # Frame D — blinking
-    r"""
-        ✦
-       ▐█▌
-      ▐███▌
-     ▐█████▌
-    ▐███████▌
-  ████████████
-  ░░░░░░░░░░░░
-  ░  ─     ─ ░
-  ░      ▄   ░
-  ░   ╰────╯ ░
-  ░░░░░░░░░░░░
-   ▀▀▀▀▀▀▀▀▀▀
-  ▐██████████▌
-  ▐█ ✦════✦ █▌
-  ▐██████████▌
- ▐██▌╔══════╗▐██▌
- ▐██▌║◈◈◈◈◈◈║▐██▌
- ▐██▌╚══════╝▐██▌
-""".strip("\n"),
-]
-
-PROF_FRAMES_TINY: list[str] = [
     # A — normal
     r"""
   ▐█▌

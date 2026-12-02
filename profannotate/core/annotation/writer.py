@@ -206,7 +206,18 @@ def _serialize(ann: Annotation, num_keypoints: int = NUM_KEYPOINTS) -> str:
         parts += [_f(bbox.cx), _f(bbox.cy), _f(bbox.w), _f(bbox.h)]
 
     if ann.has_keypoints() and bbox is not None:
-        for kp in ann.keypoints:
+        kps = list(ann.keypoints)
+        if num_keypoints > 0 and len(kps) != num_keypoints:
+            # Exactly K triplets, always: with a mask after them, any other
+            # count makes the parser read mask points as keypoints.
+            logger.warning(
+                "Instance has %d keypoints for a %d-keypoint dataset; writing %d",
+                len(kps),
+                num_keypoints,
+                num_keypoints,
+            )
+            kps = (kps + [None] * num_keypoints)[:num_keypoints]
+        for kp in kps:
             if kp is None:
                 parts += ["0", "0", "0"]
             else:

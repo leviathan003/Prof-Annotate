@@ -37,7 +37,7 @@ import pytest  # noqa: E402
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 # Committed 19-keypoint dataset: real labels, generated stand-in images
-# (see dataset/README.md, built by scripts/make_fixture_dataset.py).
+# (see dataset/README.md, built by tools/make_fixture_dataset.py).
 SAMPLE_DATASET = Path(__file__).resolve().parent.parent / "dataset"
 
 

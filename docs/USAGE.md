@@ -1,16 +1,26 @@
 # Usage
- 
+
+## The Window
+- **Top bar:** New dataset and Open on the left; Tutorial, Keys (every shortcut), Settings and Help on the right. On a narrow window the right-hand buttons keep only their icons; hover any button for its name and shortcut.
+- **Left:** the file explorer — the filter bar, and on a shared dataset the status chips (All, Todo, Done, Review, Fix, Skip, each with its count; a click lists only those images) — above the dataset stats.
+- **Centre:** the tool strip above the canvas (show or hide boxes, keypoints and masks; draw a box, keypoints or a mask; Auto to auto-annotate; undo, redo, save), and below it the navigation strip (previous / next, the image's position, Next todo on a shared dataset, and the dataset's progress: labelled images, or images marked done on a shared dataset).
+- **Right:** the inspector tabs — **Instances**, **data.yaml**, **JSON**, **History** and **Git** — over Prof.'s workshop. Only the open tab shows its name; hover the others. Click the workshop's header to fold it away (the window remembers it, and the tab you had open).
+
+Before a dataset is open, the canvas and the explorer offer to open or create one.
+
+![The main window](./images/demo-interface.jpg)
+
 ## File Selection and Navigation
 The annotator can navigate through the train and val folder images using both the ```arrow keys``` and the file explorer sections. In the file explorer sections the annotator can ```left click``` on the choice of image file to open it on the canvas, the annotation file of the same is automatically loaded (if it exists then the file name will be shown in green color, else in red color) and the overlay is provided on the image in the canvas. The annotator can also choose to navigate between the image files by pressing the ```right-arrow-key``` or the ```left-arrow-key```, moving swiftly between image files.
 
-The filter bar above the file list narrows it down. Type part of a file name (```Ctrl+p``` jumps there), and pick a split, a label state (labelled, unlabelled, or with unsaved edits), a progress mark (todo, done, review, skip, needs fix) and whose claim it is. While a filter is on, the arrow keys step only through the listed images, and the image on the canvas stays highlighted when it is listed. ```Enter``` opens the first match if the current image isn't listed and returns to the canvas; ```Esc``` clears the text, and a second ```Esc``` returns to the canvas. A row stays listed when its state changes under the filter (saving an "unlabelled" image doesn't make it vanish); the filter is re-applied when you change it.
+The filter bar above the file list narrows it down. Type part of a file name (```Ctrl+p``` jumps there), and pick a split and a label state (labelled, unlabelled, or with unsaved edits); on a shared dataset also a progress mark (the status chips: todo, done, review, fix, skip) and whose claim it is. While a filter is on, the arrow keys step only through the listed images, and the image on the canvas stays highlighted when it is listed. ```Enter``` opens the first match if the current image isn't listed and returns to the canvas; ```Esc``` clears the text, and a second ```Esc``` returns to the canvas. A row stays listed when its state changes under the filter (saving an "unlabelled" image doesn't make it vanish); the filter is re-applied when you change it.
 
 Reopening a dataset returns to the image and the filter you had when you left it.
 
 ## Progress Marks, Claims and Sharing
 Mark the image on the canvas done with ```Ctrl+Enter``` (it moves on to the next todo image; an image with nothing to annotate gets an empty label file), skip it with ```Ctrl+Shift+x```, flag it for review with ```Ctrl+Shift+r``` or as needing a fix with ```Ctrl+Shift+f```; ```Ctrl+Shift+u``` clears the mark. The explorer shows the marks (✓ ? – !) and the stats panel counts them. ```Ctrl+Shift+c``` claims the next batch of todo images and ```n``` walks through them. Marks are kept in the dataset's `.profannotate/` folder, with or without git. To share a dataset with other annotators through git (labels and marks synced, images kept outside git), see [COLLABORATION.md](COLLABORATION.md).
 
-The right-hand inspector has three tabs: **Label JSON** (the selected instance), **History** (the committed versions of the image's label; pick one to compare it with the canvas and ```Enter``` to restore it) and **Source Control**.
+The right-hand inspector has five tabs: **Instances** (every instance on the image with its class, box, keypoint count and mask; click one to select it on the canvas, double-click to open its JSON), **data.yaml** (the dataset's config; ```Ctrl+s``` saves, and the tab shows • while there are unsaved edits), **JSON** (the selected instance, editable), **History** (the committed versions of the image's label; pick one to compare it with the canvas and ```Enter``` to restore it) and **Git** (source control for a shared dataset).
 
 If the label on the canvas changes on disk while it is open, it is reloaded (you are asked first if you have unsaved edits), and saving over a label that changed since it was read asks before overwriting it.
 -
@@ -29,16 +39,27 @@ When the annotator wishes to draw annotations from scratch manually they can cho
 4. Escaping from the drawing mode: The annotator can simply press the ```Esc``` key to escape from the drawing mode by exiting the tool.
  
 ## Auto Annotation for Single Image
-The annotator can also choose to auto annotate a single image, by using the keybinding ```Ctrl+Shift+a``` on their keyboard, this activates the auto annotator, which then asks the annotator about the modalities they wish to annotate. The yolo11n-segpose model (or Prof Annotate) will then auto annotate the image and display the diff overlay on the canvas. The annotator can then either accept the auto-annotated output by pressing the ```Enter``` key or reject it by pressing the ```Esc``` key respectively. If they accept the auto annotated output, it simply overwrites the label file and pressing ```Ctrl+s``` saves it.
+**Auto** in the tool strip (or ```Ctrl+Shift+a```) asks which modalities to fill in, then Prof. annotates the image and draws his proposal over your own instances (NEW over OLD). ```Enter``` accepts it as one undoable edit, ```Esc``` rejects it; ```Ctrl+s``` saves. Every proposed keypoint and mask point lies inside its box, so an accepted proposal saves without fixes. Uncertain keypoints outside a person's box are left out, and a confidently seen one widens the box. The model stays loaded for a while (Settings → Performance), so the next auto-annotation is faster.
+
+![Prof.'s proposal over the image](./images/auto-annotate.jpg)
+
+Prof.'s questions and messages all look like this: what will happen, what went wrong and how to fix it, and the default choice highlighted (```Enter``` takes it, ```Esc``` cancels).
+
+![Confirm, error, progress and auto-annotate dialogs](./images/dialogs.png)
 
 ## Settings
 The Settings button in the top bar (or ```Ctrl+,```) opens the settings, in five tabs:
 
 - General: the annotator's name and email, recorded with their work when a dataset is shared through git (left empty, the name and email from the git configuration are used), and how many images a claim takes.
 - Appearance: the UI scale and the base font size, applied the next time the app starts.
-- Performance: the number of threads auto-annotation uses, the size of the decoded-image cache, and the prefetch window (how many neighbouring images are decoded ahead). These apply at once.
-- Model: which ONNX model auto-annotation uses (the bundled one by default), with its keypoint count, classes and input size.
+- Performance: the number of threads auto-annotation uses, how long the model stays loaded after an auto-annotation ("Keep model loaded", 2 minutes by default; it takes about 200 MB while loaded, and the next auto-annotation is faster), the size of the decoded-image cache, and the prefetch window (how many neighbouring images are decoded ahead). These apply at once.
+- Model: which ONNX model auto-annotation uses. The list shows the bundled model and every `.onnx` file in your models folder ("Open my models folder"; `~/.local/share/profannotate/models` on Linux, `%LOCALAPPDATA%\ProfAnnotate\models` on Windows), so a new model needs no code change. Choose… picks one elsewhere. Each model's keypoint count, classes and input size are shown, and a model that doesn't meet the [model contract](MODEL_CONTRACT.md) is refused with the reasons.
+
+![Settings: the model picker](./images/settings-model.png)
 - Integration (Linux): whether the app keeps its entry in the application menu (see SETUP.md).
 
-All key bindings are listed under Keybindings in the top bar.
+All key bindings are listed under Keys in the top bar.
 
+---
+
+<sub>Photos in these screenshots come from public datasets: WIDER FACE (CC BY-NC-ND 4.0) and OCHuman (image rights remain with their sources). They are shown to illustrate the app.</sub>

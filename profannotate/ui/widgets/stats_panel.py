@@ -21,12 +21,13 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -38,6 +39,13 @@ _RENDER_DELAY_MS = 200  # coalesces renders while class batches arrive
 
 
 class StatsPanel(QFrame):
+    # (done, total, what): "labelled" from the index, or "done" from the
+    # progress marks of a shared dataset. Feeds the navigation strip.
+    progress_changed = Signal(int, int, str)
+    # ({status: images}, total) on a shared dataset, None otherwise.
+    # Feeds the explorer's status chips.
+    status_counts_changed = Signal(object, int)
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("stats_panel")
@@ -64,8 +72,8 @@ class StatsPanel(QFrame):
 
         self._content = QWidget()
         self._content_layout = QVBoxLayout(self._content)
-        self._content_layout.setContentsMargins(8, 6, 8, 6)
-        self._content_layout.setSpacing(2)
+        self._content_layout.setContentsMargins(10, 4, 10, 8)
+        self._content_layout.setSpacing(0)
         self._content_layout.addStretch()
 
         scroll.setWidget(self._content)
@@ -104,6 +112,8 @@ class StatsPanel(QFrame):
         self._render_timer.stop()
         self._index = None
         self._clear_rows()
+        self.progress_changed.emit(0, 0, "labelled")
+        self.status_counts_changed.emit(None, 0)
 
     def shutdown(self) -> None:
         self._render_timer.stop()
@@ -135,6 +145,17 @@ class StatsPanel(QFrame):
         self._render_classes(idx)
         if self._collab is not None and len(self._collab):
             self._render_progress(self._collab, total)
+        self._emit_progress(idx)
+
+    def _emit_progress(self, idx: DatasetIndex) -> None:
+        total = idx.total
+        if self._collab is not None:
+            counts = self._collab.status_counts()
+            self.progress_changed.emit(counts.get("done", 0), total, "done")
+            self.status_counts_changed.emit(counts, total)
+        else:
+            self.progress_changed.emit(idx.annotated_count, total, "labelled")
+            self.status_counts_changed.emit(None, total)
 
     def _render_progress(self, state: CollabState, total: int) -> None:
         counts = state.status_counts()
@@ -201,10 +222,17 @@ class StatsPanel(QFrame):
         header: bool = False,
     ) -> None:
         row = QHBoxLayout()
-        row.setSpacing(4)
+        row.setContentsMargins(0, 3, 0, 3)
+        row.setSpacing(8)
 
-        k = QLabel(key if header else f"• {key}")
+        k = QLabel(key)
         k.setObjectName("stat_section" if header else "stat_key")
+        # A narrow sidebar clips the label, never the number (the tooltip
+        # keeps the whole label).
+        k.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        k.setMinimumWidth(40)
+        if not tooltip and not header:
+            tooltip = key
 
         color_map = {
             "green": "stat_value_green",
@@ -214,13 +242,13 @@ class StatsPanel(QFrame):
         }
         v = QLabel(value)
         v.setObjectName(color_map.get(color, "stat_value"))
-        v.setAlignment(Qt.AlignmentFlag.AlignRight)
+        v.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        v.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
         if tooltip:
             k.setToolTip(tooltip)
             v.setToolTip(tooltip)
 
-        row.addWidget(k)
-        row.addStretch()
+        row.addWidget(k, stretch=1)
         row.addWidget(v)
 
         container = QWidget()

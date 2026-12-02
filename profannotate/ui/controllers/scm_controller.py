@@ -121,7 +121,11 @@ class ScmController(QObject):
         from profannotate.ui.workers import run_in_pool
 
         gen = self._gen
-        run_in_pool(lambda: GitRepo.discover(root), lambda repo: self._on_discovered(gen, repo))
+        run_in_pool(
+            lambda: GitRepo.discover(root),
+            lambda repo: self._on_discovered(gen, repo),
+            owner=self._w,
+        )
 
     def close(self) -> None:
         self._gen += 1
@@ -180,6 +184,7 @@ class ScmController(QObject):
             lambda: _status_job(repo, prefix, me),
             lambda result: self._show_status(gen, result),
             lambda msg: self._w.scm_panel.log(f"Status failed: {msg}", "error"),
+            owner=self._w,
         )
 
     def _show_status(self, gen: int, result: dict) -> None:
@@ -469,6 +474,7 @@ class ScmController(QObject):
             lambda: repo.log(path, 100),
             _done,
             lambda msg: w.history_panel.show_message(f"git log failed: {msg}", path),
+            owner=w,
         )
 
     def show_version(self, commit: Commit) -> None:
@@ -598,6 +604,12 @@ class ScmController(QObject):
         names = [n for n in out.split("\0") if n.startswith(self._prefix)]
         rels = [n[len(self._prefix) :] for n in names]
         if "data.yaml" in rels:
+            if self._prefix + "data.yaml" in self._conflicts:
+                # It holds both versions (conflict markers) until settled:
+                # reading the dataset now would lose its classes and keypoint
+                # count. Continue reloads it once it is settled.
+                w.scm_panel.log("data.yaml changed on both sides; settle it to reload the dataset", "info")
+                return
             # Keypoints or classes may have changed: read the dataset again,
             # returning to the same image.
             w.collab.save_resume()
@@ -766,7 +778,10 @@ class ScmController(QObject):
                 then()
 
         run_in_pool(
-            lambda: verify_images(images_dir(root), entries, full=full), _done, w.report_error
+            lambda: verify_images(images_dir(root), entries, full=full),
+            _done,
+            w.report_error,
+            owner=w,
         )
 
     def rebuild_manifest(self) -> None:

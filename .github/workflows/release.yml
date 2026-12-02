@@ -1,7 +1,7 @@
 name: Build & Release
 
 # Push to main          -> test, build the Linux binary + Windows exe, smoke test, upload artifacts.
-# Push a tag like v2.0.0 -> same, then publish a GitHub Release with both attached.
+# Push a tag like v1.2.0 -> same, then publish a GitHub Release with both attached.
 # Manual run (Actions tab) -> build + artifacts.
 on:
   push:
@@ -49,7 +49,7 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Lint (ruff)
-        run: ruff check profannotate tests build
+        run: ruff check profannotate tests build tools
 
       - name: Tests
         run: >-
@@ -57,7 +57,7 @@ jobs:
           --cov-report=term-missing:skip-covered --cov-report=json
 
       - name: Coverage floors (core/utils 70%, ui 40%)
-        run: python scripts/check_coverage.py coverage.json
+        run: python tools/check_coverage.py coverage.json
 
   build:
     name: build-linux
@@ -106,13 +106,43 @@ jobs:
             exit 1
           fi
           grep -q "^Exec=.*$APP" "$DESKTOP" || { echo "::error::desktop entry Exec does not point at the binary"; cat "$DESKTOP"; exit 1; }
-          echo "Smoke test OK: binary started cleanly and integrated itself"
+          # The entry must be a valid desktop file, or launchers ignore it.
+          (command -v desktop-file-validate >/dev/null || dnf install -y -q desktop-file-utils >/dev/null 2>&1 || yum install -y -q desktop-file-utils >/dev/null 2>&1) || true
+          if command -v desktop-file-validate >/dev/null; then
+            desktop-file-validate "$DESKTOP" || { echo "::error::invalid desktop entry"; cat "$DESKTOP"; exit 1; }
+          else
+            echo "::warning::desktop-file-validate unavailable; entry not validated"
+          fi
+          VERSION_OUT="$("./$APP" --version)"
+          echo "$VERSION_OUT" | grep -q "$(grep -oP '^APP_VERSION = "\K[^"]+' profannotate/config/constants.py)" \
+            || { echo "::error::--version printed '$VERSION_OUT'"; exit 1; }
+          # Model + onnxruntime + cv2.dnn NMS + Pillow + QtSvg icons, all from the package.
+          "./$APP" --self-test
+          echo "Smoke test OK: binary started cleanly and integrated itself ($VERSION_OUT)"
+
+      - name: Bundle tar.gz (binary + icon + install.sh) and test install.sh
+        run: |
+          set -e
+          bash build/make_linux_bundle.sh
+          export HOME="$PWD/_install_home"
+          mkdir -p "$HOME" _unpack
+          tar -xzf ProfAnnotate-linux-x86_64.tar.gz -C _unpack
+          ./_unpack/ProfAnnotate-linux-x86_64/install.sh
+          test -x "$HOME/.local/bin/ProfAnnotate"
+          test -f "$HOME/.local/share/applications/io.github.leviathan003.ProfAnnotate.desktop"
+          grep -q "^Exec=.*/.local/bin/ProfAnnotate" "$HOME/.local/share/applications/io.github.leviathan003.ProfAnnotate.desktop"
+          ./_unpack/ProfAnnotate-linux-x86_64/install.sh --uninstall
+          test ! -e "$HOME/.local/bin/ProfAnnotate"
+          test ! -e "$HOME/.local/share/applications/io.github.leviathan003.ProfAnnotate.desktop"
+          echo "install.sh OK"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ProfAnnotate-linux-x86_64
-          path: ProfAnnotate-linux-x86_64
+          path: |
+            ProfAnnotate-linux-x86_64
+            ProfAnnotate-linux-x86_64.tar.gz
           if-no-files-found: error
 
   build-windows:
@@ -135,6 +165,18 @@ jobs:
 
       - name: Build exe
         run: python build/build_windows.py
+
+      - name: Icon and version resources
+        run: python tools/check_exe_resources.py ProfAnnotate-windows-x64.exe --product "Prof Annotate"
+
+      - name: Self-test (model, NMS, images, Qt icons from the package)
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          # A GUI-subsystem exe has no console: judge it by its exit code.
+          $p = Start-Process -FilePath ".\ProfAnnotate-windows-x64.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "self-test failed with exit code $($p.ExitCode)"; exit 1 }
+          Write-Host "Self-test OK"
 
       - name: Smoke test (headless)
         shell: pwsh
@@ -174,7 +216,7 @@ jobs:
         run: |
           cd dist
           chmod +x ProfAnnotate-linux-x86_64
-          sha256sum ProfAnnotate-linux-x86_64 ProfAnnotate-windows-x64.exe > SHA256SUMS
+          sha256sum ProfAnnotate-linux-x86_64 ProfAnnotate-linux-x86_64.tar.gz ProfAnnotate-windows-x64.exe > SHA256SUMS
           ls -lh; cat SHA256SUMS
 
       - name: Publish GitHub Release
@@ -182,25 +224,32 @@ jobs:
         with:
           files: |
             dist/ProfAnnotate-linux-x86_64
+            dist/ProfAnnotate-linux-x86_64.tar.gz
             dist/ProfAnnotate-windows-x64.exe
             dist/SHA256SUMS
           generate_release_notes: true
           body: |
             ## Prof Annotate ${{ github.ref_name }}
 
-            Two portable downloads, both CPU-only (no GPU or drivers needed):
+            Portable downloads, all CPU-only (no GPU or drivers needed):
 
             | File | Platform |
             |------|----------|
             | **ProfAnnotate-linux-x86_64** | Any x86_64 Linux with glibc ≥ 2.28 (Ubuntu 18.04+, Debian 10+, Fedora, Arch, …) on Hyprland, KDE, GNOME or X11 |
+            | **ProfAnnotate-linux-x86_64.tar.gz** | The same binary with its icon and an `install.sh` |
             | **ProfAnnotate-windows-x64.exe** | Windows 10 / 11 x64 |
 
             ### Linux
 
             ```bash
             chmod +x ProfAnnotate-linux-x86_64
-            ./ProfAnnotate-linux-x86_64
+            ./ProfAnnotate-linux-x86_64        # adds its menu entry and icon on first start
             ```
+
+            Or unpack the tar.gz and run `./install.sh` (binary to `~/.local/bin`, menu
+            entry and icon to `~/.local/share`; `./install.sh --uninstall` removes them).
+            File managers can't show an icon on a bare Linux binary — that's an OS limit;
+            the app menu, dock and window show it.
 
             ### Windows
 

@@ -31,7 +31,7 @@ from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 from profannotate.config.skeleton import connections_for, get_active_schema
 from profannotate.core.annotation.matching import match_instances
 from profannotate.core.annotation.models import Annotation
-from profannotate.utils.color import diff_new_color, diff_old_color
+from profannotate.utils.color import diff_new_color, diff_old_color, token_color
 
 
 def _kpt_visible(kp) -> bool:
@@ -204,7 +204,7 @@ class DiffOverlay(QGraphicsItem):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QBrush(QColor(0, 0, 0, 180)))
                 painter.drawRoundedRect(bg_rect, 3, 3)
-                painter.setPen(QPen(QColor("#FFFFFF")))
+                painter.setPen(QPen(token_color("label_text")))
                 painter.setFont(font)
                 painter.drawText(
                     QPointF(bg_rect.x() + pad, bg_rect.y() + pad + metrics.ascent() - 1),

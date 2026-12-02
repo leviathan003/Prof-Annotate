@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QFrame, QLabel, QPlainTextEdit, QVBoxLayout
 
 from profannotate.config.constants import JSON_RELOAD_INTERVAL_MS
 from profannotate.core.annotation.models import Annotation, ImageAnnotations
+from profannotate.ui.theme import tokens
 
 
 class _JsonHighlighter(QSyntaxHighlighter):
@@ -29,11 +30,11 @@ class _JsonHighlighter(QSyntaxHighlighter):
             return f
 
         self._rules = [
-            (re.compile(r'"[^"]*"\s*:'), fmt("#9CDCFE")),
-            (re.compile(r':\s*"[^"]*"'), fmt("#CE9178")),
-            (re.compile(r":\s*-?\d+\.?\d*"), fmt("#B5CEA8")),
-            (re.compile(r"\b(true|false|null)\b"), fmt("#569CD6")),
-            (re.compile(r"[{}\[\]]"), fmt("#FFD700", bold=True)),
+            (re.compile(r'"[^"]*"\s*:'), fmt(tokens.color("syntax_key"))),
+            (re.compile(r':\s*"[^"]*"'), fmt(tokens.color("syntax_string"))),
+            (re.compile(r":\s*-?\d+\.?\d*"), fmt(tokens.color("syntax_number"))),
+            (re.compile(r"\b(true|false|null)\b"), fmt(tokens.color("syntax_keyword"))),
+            (re.compile(r"[{}\[\]]"), fmt(tokens.color("syntax_punct"), bold=True)),
         ]
 
     def highlightBlock(self, text: str) -> None:

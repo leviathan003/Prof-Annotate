@@ -1,4 +1,4 @@
-"""scripts/bench_index.py (plan 1.5).
+"""tools/bench_index.py (plan 1.5).
 
 The smoke test runs every measurement on a tiny dataset in the normal suite,
 so the script cannot rot between benchmark runs. The `bench` tests run it at
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "bench_index.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "bench_index.py"
 
 
 @pytest.fixture(scope="module")

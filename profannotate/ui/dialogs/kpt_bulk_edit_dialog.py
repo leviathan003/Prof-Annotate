@@ -9,20 +9,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
-    QDialog,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from profannotate.ui.dialogs._parent import dialog_parent
+from profannotate.ui.dialogs.prof_dialog import ProfDialog
 from profannotate.utils.fs import atomic_write_text
 
 
@@ -122,14 +116,11 @@ class _BulkKptWorker(QObject):
         atomic_write_text(path, "".join(line + "\n" for line in out))
 
 
-class KptBulkEditDialog(QDialog):
+class KptBulkEditDialog(ProfDialog):
     dataset_updated = Signal(object)  # dict[Path, str]
 
     def __init__(self, dataset_root: Path, parent=None) -> None:
-        parent = dialog_parent(parent)  # never a parentless (tiled) window
-        super().__init__(parent, Qt.WindowType.FramelessWindowHint)
-        self.setModal(True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        super().__init__(parent, width=(580, 360), portrait=False, margins=(28, 24, 28, 24))
         self._root = dataset_root
 
         # Read current active keypoints from data.yaml (supports multi-round deletion)
@@ -147,78 +138,34 @@ class KptBulkEditDialog(QDialog):
 
             self._active_kpt_names = get_active_schema().names_in_order()
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        frame = QFrame()
-        frame.setObjectName("overlay_dialog")
-        from profannotate.ui.dialogs._prof_layout import screen_aware_size
-
-        chosen_w = screen_aware_size(frame, preferred_w=580, min_w=360, parent=parent)
-        frame.setMinimumWidth(chosen_w)
-        inner = QVBoxLayout(frame)
-        inner.setContentsMargins(28, 24, 28, 24)
-        inner.setSpacing(12)
-
-        t = QLabel("Bulk Keypoint Removal")
-        t.setObjectName("dialog_title")
-        t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        inner.addWidget(t)
-
-        b = QLabel(
+        self.add_title("Bulk Keypoint Removal", center=True)
+        self.add_text(
             "Select the keypoints to permanently remove from every label file in this dataset, "
             "Annotator.\n\n"
             "Their fields will be stripped entirely. "
             "Only kpt_shape and keypoint_names in data.yaml will be updated — "
             "all other dataset config is preserved.\n\n"
-            "This cannot be undone with Ctrl+Z — once removed, the originals are gone."
+            "This cannot be undone with Ctrl+Z — once removed, the originals are gone.",
+            center=True,
         )
-        b.setObjectName("dialog_body")
-        b.setWordWrap(True)
-        b.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        inner.addWidget(b)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFixedHeight(240)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
         kw = QWidget()
         kl = QVBoxLayout(kw)
         kl.setSpacing(4)
-
         self._checks: dict[int, QCheckBox] = {}
         for idx, name in enumerate(self._active_kpt_names):
             cb = QCheckBox(f"  {idx:02d}  {name}")
             cb.setChecked(False)
             kl.addWidget(cb)
             self._checks[idx] = cb
+        scroll = self.add_scroll(kw, min_height=240, max_height=240)
+        scroll.setObjectName("keybindings_scroll")
 
-        scroll.setWidget(kw)
-        inner.addWidget(scroll)
-
-        self._status = QLabel("")
-        self._status.setObjectName("dialog_body")
-        self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        inner.addWidget(self._status)
-
-        btn_row = QHBoxLayout()
-        self._run_btn = QPushButton("> Remove Selected Keypoints")
-        self._run_btn.setObjectName("primary_button")
-        self._run_btn.setDefault(True)
-        self._run_btn.setAutoDefault(True)
-        self._run_btn.clicked.connect(self._run)
-        cancel_btn = QPushButton("Cancel")
-        cancel_btn.setAutoDefault(False)
-        cancel_btn.clicked.connect(self.reject)
-        btn_row.addWidget(self._run_btn)
-        btn_row.addWidget(cancel_btn)
-        inner.addLayout(btn_row)
-
-        outer.addWidget(frame, alignment=Qt.AlignmentFlag.AlignCenter)
-
-    def showEvent(self, event) -> None:  # noqa: D401
-        super().showEvent(event)
-        self._run_btn.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._status = self.add_text("", center=True)
+        self._run_btn, _cancel = self.add_buttons(
+            [("> Remove Selected Keypoints", "accent", self._run), ("Cancel", "secondary", self.reject)],
+            center=True,
+        )
 
     def _busy(self) -> bool:
         thread = getattr(self, "_thread", None)
@@ -241,12 +188,6 @@ class KptBulkEditDialog(QDialog):
             event.ignore()
             return
         super().closeEvent(event)
-
-    def keyPressEvent(self, event) -> None:  # noqa: D401
-        if event.key() == Qt.Key.Key_Escape:
-            self.reject()
-            return
-        super().keyPressEvent(event)
 
     def _run(self) -> None:
         indices = {idx for idx, cb in self._checks.items() if cb.isChecked()}

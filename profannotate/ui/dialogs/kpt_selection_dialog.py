@@ -10,19 +10,11 @@ list in canonical order, or None if cancelled.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QDialog,
-    QFrame,
-    QLabel,
-    QVBoxLayout,
-)
-
-from profannotate.ui.dialogs._parent import dialog_parent
+from profannotate.ui.dialogs.prof_dialog import ProfDialog
 from profannotate.ui.widgets.kpt_selection_panel import KeypointSelectionPanel
 
 
-class KptSelectionDialog(QDialog):
+class KptSelectionDialog(ProfDialog):
     """Lets the user choose which keypoints to annotate.
 
     `selected_names()` returns the chosen list (always in canonical order),
@@ -30,53 +22,21 @@ class KptSelectionDialog(QDialog):
     """
 
     def __init__(self, parent=None, preselected: list[str] | None = None) -> None:
-        parent = dialog_parent(parent)  # never a parentless (tiled) window
-        super().__init__(parent, Qt.WindowType.FramelessWindowHint)
-        self.setModal(True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        super().__init__(parent, width=(720, 480), portrait=False, margins=(28, 24, 28, 24))
+        self.body.setSpacing(14)
         self._selected: list[str] | None = None
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        frame = QFrame()
-        frame.setObjectName("overlay_dialog")
-        from profannotate.ui.dialogs._prof_layout import screen_aware_size
-
-        chosen_w = screen_aware_size(frame, preferred_w=720, min_w=480, parent=parent)
-        frame.setMinimumWidth(chosen_w)
-        inner = QVBoxLayout(frame)
-        inner.setContentsMargins(28, 24, 28, 24)
-        inner.setSpacing(14)
-
-        title = QLabel("Select Keypoints to Annotate")
-        title.setObjectName("dialog_title")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        inner.addWidget(title)
-
-        body = QLabel(
+        self.add_title("Select Keypoints to Annotate", center=True)
+        self.add_text(
             "This dataset has no recorded keypoint configuration yet, Annotator. "
             "Click the keypoints you'll annotate on the diagram below (or use the "
             "presets) — the choice is written to data.yaml and used everywhere from "
-            "auto-annotation to the skeleton overlay."
+            "auto-annotation to the skeleton overlay.",
+            center=True,
         )
-        body.setObjectName("dialog_body")
-        body.setWordWrap(True)
-        body.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        inner.addWidget(body)
-
         self._panel = KeypointSelectionPanel(preselected=preselected)
         self._panel.proceeded.connect(self._on_proceeded)
         self._panel.cancelled.connect(self.reject)
-        inner.addWidget(self._panel)
-
-        outer.addWidget(frame, alignment=Qt.AlignmentFlag.AlignCenter)
-
-    def keyPressEvent(self, event) -> None:  # noqa: D401
-        if event.key() == Qt.Key.Key_Escape:
-            self.reject()
-            return
-        super().keyPressEvent(event)
+        self.body.addWidget(self._panel)
 
     def _on_proceeded(self, names) -> None:
         # None = "use all keypoints" → expand to the full active schema.

@@ -6,60 +6,26 @@ Popup that lists every keyboard shortcut and its function.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QDialog,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QScrollArea,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from profannotate.config.shortcuts import SHORTCUT_GROUPS
-from profannotate.ui.dialogs._parent import dialog_parent
-from profannotate.ui.dialogs._prof_layout import _screen_metrics, screen_aware_size
+from profannotate.ui.dialogs._prof_layout import _screen_metrics
+from profannotate.ui.dialogs.prof_dialog import ProfDialog
 
 
-class KeybindingsDialog(QDialog):
+class KeybindingsDialog(ProfDialog):
     def __init__(self, parent=None) -> None:
-        parent = dialog_parent(parent)  # never a parentless (tiled) window
-        super().__init__(parent, Qt.WindowType.FramelessWindowHint)
-        self.setModal(True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        frame = QFrame()
-        frame.setObjectName("overlay_dialog")
-        chosen_w = screen_aware_size(frame, preferred_w=600, min_w=360, parent=parent)
-        frame.setMinimumWidth(chosen_w)
-
-        inner = QVBoxLayout(frame)
-        inner.setContentsMargins(28, 24, 28, 24)
-        inner.setSpacing(14)
-
-        title = QLabel("Keybindings")
-        title.setObjectName("dialog_title")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        inner.addWidget(title)
-
-        subtitle = QLabel("All keyboard shortcuts at a glance, Annotator.")
-        subtitle.setObjectName("dialog_body")
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        inner.addWidget(subtitle)
+        super().__init__(parent, width=(600, 360), portrait=False, margins=(28, 24, 28, 24))
+        self.body.setSpacing(14)
+        self.add_title("Keybindings", center=True)
+        self.add_text("All keyboard shortcuts at a glance, Annotator.", center=True)
 
         body_widget = QWidget()
         body_layout = QVBoxLayout(body_widget)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(14)
-
         for group_name, items in SHORTCUT_GROUPS:
             body_layout.addWidget(self._build_group(group_name, items))
-
         body_layout.addStretch(1)
 
         scroll = QScrollArea()
@@ -69,23 +35,10 @@ class KeybindingsDialog(QDialog):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         # Scroll area height scales with the screen so it doesn't dominate
         # short displays nor waste space on tall ones.
-        metrics = _screen_metrics(parent)
+        metrics = _screen_metrics(self.screen_metrics_parent())
         scroll.setMaximumHeight(max(260, int(metrics.height * 0.6)))
-        inner.addWidget(scroll)
-
-        btn_row = QHBoxLayout()
-        btn_row.addStretch(1)
-        close_btn = QPushButton("> Close")
-        close_btn.setObjectName("primary_button")
-        close_btn.setDefault(True)
-        close_btn.setAutoDefault(True)
-        close_btn.clicked.connect(self.accept)
-        btn_row.addWidget(close_btn)
-        btn_row.addStretch(1)
-        inner.addLayout(btn_row)
-        self._focus_target = close_btn
-
-        outer.addWidget(frame, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.body.addWidget(scroll)
+        self.add_buttons([("> Close", "accent", self.accept)], center=True)
 
     @staticmethod
     def _build_group(name: str, items: list[tuple[str, str]]) -> QWidget:
@@ -119,12 +72,8 @@ class KeybindingsDialog(QDialog):
         layout.addWidget(grid_frame)
         return wrap
 
-    def keyPressEvent(self, event) -> None:  # noqa: D401
-        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.accept()
-            return
-        super().keyPressEvent(event)
+    def on_escape(self) -> None:
+        self.accept()
 
-    def showEvent(self, event) -> None:  # noqa: D401
-        super().showEvent(event)
-        self._focus_target.setFocus(Qt.FocusReason.OtherFocusReason)
+    def on_enter(self) -> None:
+        self.accept()

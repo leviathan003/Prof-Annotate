@@ -1,10 +1,22 @@
 """
 profannotate/core/inference/postprocess.py
+Model output -> Annotation objects (normalised to the original image).
+
+The head is `combined` [1, 4 + nc + nm + 3K, anchors] (box, class scores,
+mask coefficients, keypoints) plus `proto` [1, nm, mh, mw] (mask prototypes);
+docs/MODEL_CONTRACT.md has the full contract.
+
+Steps: confidence filter, NMS (cv2.dnn.NMSBoxes), then for the kept boxes
+only: keypoints (vectorised), masks (one matrix product for all of them,
+contours on the box's own region of the image). The results match the
+previous per-detection implementation (tests/inference/postprocess_reference
+.py) value for value; tests/inference/test_postprocess.py checks it.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 import cv2
@@ -29,7 +41,11 @@ def postprocess(
     orig_h: int,
     conf_threshold: float = MODEL_CONF_THRESHOLD,
     iou_threshold: float = MODEL_IOU_THRESHOLD,
+    *,
+    with_masks: bool = True,
 ) -> list[Annotation]:
+    """Annotations for one image. `with_masks=False` skips the mask decode
+    (the most expensive step) when segmentation was not asked for."""
     raw = engine_output["raw"]
     input_shape = engine_output["input_shape"]
     input_h, input_w = input_shape[2], input_shape[3]
@@ -48,134 +64,162 @@ def postprocess(
         logger.warning("postprocess: no rank-3 combined output found")
         return []
 
-    predictions = combined_raw[0]
-    if predictions.shape[0] < predictions.shape[1]:
-        predictions = predictions.T
-
+    # Channels-first [C, anchors] as the model emits it: the score rows are
+    # contiguous, and only the candidates above the threshold are gathered.
+    head = combined_raw[0]
+    k = engine_output.get("kpts")  # from the model contract, when known
+    width = 4 + nc + nm + 3 * k if k else None
+    if width is not None and head.shape[0] == width:
+        pass
+    elif (width is not None and head.shape[1] == width) or head.shape[0] >= head.shape[1]:
+        head = head.T  # [anchors, C] layout (or more channels than anchors)
     # Columns 4..4+nc are per-class scores; max over them so nc>1 models
-    # keep detections of every class (identical to before when nc == 1).
-    scores = predictions[:, 4 : 4 + nc].max(axis=1)
-    mask = scores >= conf_threshold
-    predictions = predictions[mask]
-    if len(predictions) == 0:
+    # keep detections of every class.
+    scores = head[4 : 4 + nc].max(axis=0)
+    candidates = np.flatnonzero(scores >= conf_threshold)
+    if candidates.size == 0:
         return []
-
-    scores = scores[mask]
+    predictions = head[:, candidates].T  # (N, C)
+    scores = scores[candidates]
 
     boxes_xyxy = _cxcywh_to_xyxy(predictions[:, :4])
     keep = _nms(boxes_xyxy, scores, iou_threshold)
-    predictions = predictions[keep]
+    predictions = np.ascontiguousarray(predictions[keep])
     boxes_xyxy = boxes_xyxy[keep]
+    n = len(predictions)
 
     kpt_offset = 4 + nc + nm
     # Derive the keypoint count from the model output width so the same code
     # handles any schema (19, 133, …): width = 4 + nc + nm + 3*K.
     num_keypoints = max(0, (predictions.shape[1] - kpt_offset) // 3)
 
+    sx = scale * orig_w
+    sy = scale * orig_h
+    # Same float32 arithmetic, in the same order, as the per-detection code.
+    box = predictions[:, :4]
+    bcx = _unit((box[:, 0] - pad_x) / sx)
+    bcy = _unit((box[:, 1] - pad_y) / sy)
+    bw = _unit(box[:, 2] / sx)
+    bh = _unit(box[:, 3] / sy)
+
+    if num_keypoints:
+        kpts = predictions[:, kpt_offset : kpt_offset + 3 * num_keypoints].reshape(
+            n, num_keypoints, 3
+        )
+        kxs = _unit((kpts[:, :, 0] - pad_x) / sx).tolist()
+        kys = _unit((kpts[:, :, 1] - pad_y) / sy).tolist()
+        # The channel is a confidence in [0, 1]; bucket it into a YOLO
+        # visibility flag (2 visible / 1 uncertain / 0 absent). Compared in
+        # float64, as the scalar code did.
+        conf = kpts[:, :, 2].astype(np.float64)
+        vis = np.where(conf >= KEYPOINT_VIS_THRESHOLD, 2, np.where(conf > 0.0, 1, 0)).tolist()
+
+    if with_masks:
+        masks = _decode_masks(
+            predictions, boxes_xyxy, proto_raw, nc, input_w, input_h, pad_x, pad_y, orig_w, orig_h
+        )
+    else:
+        masks = [None] * n
+
+    class_ids = np.argmax(predictions[:, 4 : 4 + nc], axis=1).tolist() if nc > 1 else [0] * n
+    bcx, bcy, bw, bh = bcx.tolist(), bcy.tolist(), bw.tolist(), bh.tolist()
     annotations: list[Annotation] = []
-    for det_idx, pred in enumerate(predictions):
-        cx, cy, bw, bh = pred[:4]
-
-        def inv_x(px):
-            return (px - pad_x) / (scale * orig_w)
-
-        def inv_y(py):
-            return (py - pad_y) / (scale * orig_h)
-
-        bbox = BBox(
-            cx=float(max(0.0, min(1.0, inv_x(cx)))),
-            cy=float(max(0.0, min(1.0, inv_y(cy)))),
-            w=float(max(0.0, min(1.0, bw / (scale * orig_w)))),
-            h=float(max(0.0, min(1.0, bh / (scale * orig_h)))),
+    for i in range(n):
+        keypoints = (
+            [Keypoint(x, y, v) for x, y, v in zip(kxs[i], kys[i], vis[i])] if num_keypoints else []
         )
-
-        keypoints: list[Keypoint] = []
-        for i in range(num_keypoints):
-            kx = pred[kpt_offset + i * 3]
-            ky = pred[kpt_offset + i * 3 + 1]
-            kconf = float(pred[kpt_offset + i * 3 + 2])
-            # The channel is a confidence in [0, 1]; bucket it into a YOLO
-            # visibility flag (2 visible / 1 uncertain / 0 absent).
-            if kconf >= KEYPOINT_VIS_THRESHOLD:
-                kv = 2
-            elif kconf > 0.0:
-                kv = 1
-            else:
-                kv = 0
-            keypoints.append(
-                Keypoint(
-                    x=float(max(0.0, min(1.0, inv_x(kx)))),
-                    y=float(max(0.0, min(1.0, inv_y(ky)))),
-                    visibility=kv,
-                )
-            )
-
-        mask_out = _decode_mask(
-            pred,
-            det_idx,
-            boxes_xyxy,
-            proto_raw,
-            nc,
-            input_w,
-            input_h,
-            pad_x,
-            pad_y,
-            orig_w,
-            orig_h,
-        )
-
-        class_id = int(np.argmax(pred[4 : 4 + nc])) if nc > 1 else 0
         annotations.append(
-            Annotation(class_id=class_id, bbox=bbox, keypoints=keypoints, mask=mask_out)
+            Annotation(
+                class_id=int(class_ids[i]),
+                bbox=BBox(cx=bcx[i], cy=bcy[i], w=bw[i], h=bh[i]),
+                keypoints=keypoints,
+                mask=masks[i],
+            )
         )
-
     return annotations
 
 
-def _decode_mask(
-    pred, det_idx, boxes_xyxy, proto_raw, nc, input_w, input_h, pad_x, pad_y, orig_w, orig_h
-):
-    if proto_raw is None:
-        return None
+def _unit(values: np.ndarray) -> np.ndarray:
+    """Clamp to [0, 1]; `+ 0.0` turns a -0.0 into 0.0 as max(0.0, …) did."""
+    return np.clip(values, 0.0, 1.0) + 0.0
+
+
+def _decode_masks(
+    predictions, boxes_xyxy, proto_raw, nc, input_w, input_h, pad_x, pad_y, orig_w, orig_h
+) -> list:
+    n = len(predictions)
+    if proto_raw is None or n == 0:
+        return [None] * n
     proto = proto_raw[0]  # (NM, mH, mW)
-    nm, mH, mW = proto.shape
-    coeffs = pred[4 + nc : 4 + nc + nm].astype(np.float32)
+    nm, mh, mw = proto.shape
+    flat_proto = proto.reshape(nm, -1)
+    coeffs = predictions[:, 4 + nc : 4 + nc + nm].astype(np.float32)
 
-    mask_flat = coeffs @ proto.reshape(nm, -1)
-    mask_map = (1.0 / (1.0 + np.exp(-mask_flat))).reshape(mH, mW).astype(np.float32)
-
-    # Upsample to input size
-    mask_input = cv2.resize(mask_map, (input_w, input_h), interpolation=cv2.INTER_LINEAR)
-
-    # Crop to bbox in input-image space to constrain the mask
-    bx1, by1, bx2, by2 = boxes_xyxy[det_idx]
-    x1c, y1c = int(max(0, bx1)), int(max(0, by1))
-    x2c, y2c = int(min(input_w, bx2)), int(min(input_h, by2))
-    crop = np.zeros_like(mask_input)
-    crop[y1c:y2c, x1c:x2c] = mask_input[y1c:y2c, x1c:x2c]
-
-    # Remove letterbox padding
+    # Letterbox padding to remove, and the unpadded size, as before.
     top = int(round(pad_y - 0.1))
     left = int(round(pad_x - 0.1))
     h_unpad = input_h - 2 * top
     w_unpad = input_w - 2 * left
-    crop = crop[top : top + h_unpad, left : left + w_unpad]
-    mask_orig = cv2.resize(crop, (orig_w, orig_h), interpolation=cv2.INTER_LINEAR)
+    if h_unpad <= 0 or w_unpad <= 0:
+        # An extreme aspect ratio leaves no image rows/columns at 640: the
+        # old code crashed in cv2.resize here.
+        return [None] * n
+    # Output pixels per unpadded input pixel: sizes the search margin.
+    margin_x = int(math.ceil(orig_w / max(1, w_unpad))) + 2
+    margin_y = int(math.ceil(orig_h / max(1, h_unpad))) + 2
 
-    binary = (mask_orig > 0.5).astype(np.uint8)
-    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_TC89_KCOS)
+    out: list = []
+    for i in range(n):
+        # A row-by-matrix product per detection: bit-identical to the old
+        # code (a single matrix product may round differently).
+        mask_flat = coeffs[i] @ flat_proto
+        mask_map = (1.0 / (1.0 + np.exp(-mask_flat))).reshape(mh, mw).astype(np.float32)
+        mask_input = cv2.resize(mask_map, (input_w, input_h), interpolation=cv2.INTER_LINEAR)
+
+        # Keep only the box (in input-image space): zero the rest in place.
+        bx1, by1, bx2, by2 = boxes_xyxy[i]
+        x1c, y1c = int(max(0, bx1)), int(max(0, by1))
+        x2c, y2c = int(min(input_w, bx2)), int(min(input_h, by2))
+        mask_input[:y1c] = 0
+        mask_input[max(y1c, y2c) :] = 0
+        mask_input[:, :x1c] = 0
+        mask_input[:, max(x1c, x2c) :] = 0
+        if x2c <= x1c or y2c <= y1c:
+            out.append(None)
+            continue
+
+        crop = mask_input[top : top + h_unpad, left : left + w_unpad]
+        mask_orig = cv2.resize(crop, (orig_w, orig_h), interpolation=cv2.INTER_LINEAR)
+
+        # Only the box's neighbourhood can be non-zero: threshold and trace
+        # contours there (findContours pads with zeros itself, so a region
+        # holding every non-zero pixel gives the same contours).
+        rx1 = max(0, int((x1c - left) * orig_w / max(1, w_unpad)) - margin_x)
+        ry1 = max(0, int((y1c - top) * orig_h / max(1, h_unpad)) - margin_y)
+        rx2 = min(orig_w, int(math.ceil((x2c - left) * orig_w / max(1, w_unpad))) + margin_x)
+        ry2 = min(orig_h, int(math.ceil((y2c - top) * orig_h / max(1, h_unpad))) + margin_y)
+        if rx2 <= rx1 or ry2 <= ry1:
+            out.append(None)
+            continue
+        binary = cv2.compare(mask_orig[ry1:ry2, rx1:rx2], 0.5, cv2.CMP_GT)
+        contours, _ = cv2.findContours(
+            binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_TC89_KCOS, offset=(rx1, ry1)
+        )
+        out.append(_polygon(contours, orig_w, orig_h))
+    return out
+
+
+def _polygon(contours, orig_w: int, orig_h: int) -> SegmentationMask | None:
     if not contours:
         return None
-
     largest = max(contours, key=cv2.contourArea)
     # Small epsilon = many polygon points, preserving body shape
     epsilon = 0.001 * cv2.arcLength(largest, True)
     approx = cv2.approxPolyDP(largest, epsilon, True)
     if len(approx) < 3:
         return None
-
-    pts = [(float(p[0][0]) / orig_w, float(p[0][1]) / orig_h) for p in approx]
-    return SegmentationMask(points=pts)
+    pts = approx.reshape(-1, 2).tolist()
+    return SegmentationMask(points=[(float(x) / orig_w, float(y) / orig_h) for x, y in pts])
 
 
 def _cxcywh_to_xyxy(boxes: np.ndarray) -> np.ndarray:
@@ -188,22 +232,16 @@ def _cxcywh_to_xyxy(boxes: np.ndarray) -> np.ndarray:
 
 
 def _nms(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> np.ndarray:
-    order = scores.argsort()[::-1]
-    keep = []
-    while order.size > 0:
-        i = order[0]
-        keep.append(i)
-        ious = _iou(boxes[i], boxes[order[1:]])
-        order = order[1:][ious <= iou_threshold]
-    return np.array(keep, dtype=np.int64)
-
-
-def _iou(box: np.ndarray, others: np.ndarray) -> np.ndarray:
-    ix1 = np.maximum(box[0], others[:, 0])
-    iy1 = np.maximum(box[1], others[:, 1])
-    ix2 = np.minimum(box[2], others[:, 2])
-    iy2 = np.minimum(box[3], others[:, 3])
-    inter = np.maximum(0, ix2 - ix1) * np.maximum(0, iy2 - iy1)
-    area_a = (box[2] - box[0]) * (box[3] - box[1])
-    area_b = (others[:, 2] - others[:, 0]) * (others[:, 3] - others[:, 1])
-    return inter / (area_a + area_b - inter + 1e-6)
+    """Greedy NMS: indices of the kept boxes, best score first. A box is
+    dropped when its IoU with a kept, better-scoring box is above
+    `iou_threshold`. Equal scores keep the lower index first."""
+    if len(boxes) == 0:
+        return np.empty(0, dtype=np.int64)
+    xywh = np.empty((len(boxes), 4), dtype=np.float64)
+    xywh[:, :2] = boxes[:, :2]
+    xywh[:, 2:] = boxes[:, 2:] - boxes[:, :2]
+    # NMSBoxes drops scores <= its (non-negative) threshold; shifting every
+    # score up by 1 keeps their order and keeps them all, as the confidence
+    # filter already ran.
+    keep = cv2.dnn.NMSBoxes(xywh, scores.astype(np.float64) + 1.0, 0.0, float(iou_threshold))
+    return np.asarray(keep, dtype=np.int64).reshape(-1)

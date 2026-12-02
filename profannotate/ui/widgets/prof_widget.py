@@ -13,8 +13,8 @@ master timer with phase counters — three timers means three event-loop
 wake-ups per cycle instead of one. The timer also stops outright while
 the widget is hidden/minimised so an unfocused workshop costs zero CPU.
 
-The portrait variant + glyph feed dimensions adapt to the widget's
-allotted size — tiny on tablets, compact on laptops, full on desktops.
+Prof. wears his one small portrait; the glyph feed fills the space beside
+it and adapts to the widget's size.
 When a popup summons Prof. (see `prof_annotate.presence()`), the widget
 swaps to an "absent" state with a small arcane note. On release he reappears.
 """
@@ -36,12 +36,10 @@ from PySide6.QtWidgets import (
 
 from profannotate.ui.prof_annotate import (
     PROF_FRAMES,
-    PROF_FRAMES_TINY,
     PROF_GLYPHS,
     PROF_TASKS,
     presence,
 )
-from profannotate.utils.ui_scaling import portrait_column_width, prof_portrait_tier
 
 
 class ProfWidget(QFrame):
@@ -50,21 +48,20 @@ class ProfWidget(QFrame):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("prof_workshop")
-        # Low minimum so the panel still works on a tablet-class screen.
-        # The portrait variant will downgrade to tiny when needed.
-        self.setMinimumHeight(130)
-
         self._frame_idx = 0
         self._task_idx = random.randrange(len(PROF_TASKS))
         # Glyph feed dimensions are recomputed on resize — seed conservatively.
         self._glyph_line_width = 22
         self._glyph_buffer: list[str] = []
-        self._current_tier: Optional[str] = None
 
         self._build_ui()
         self._start_timers()
 
         presence().visibility_changed.connect(self._on_presence_changed)
+
+    def set_header_visible(self, visible: bool) -> None:
+        """Hidden when a collapsible panel's header names the workshop."""
+        self._header.setVisible(visible)
 
     # ── UI ───────────────────────────────────────────────────────────────────
 
@@ -73,9 +70,9 @@ class ProfWidget(QFrame):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        header = QLabel("PROF. ANNOTATE'S WORKSHOP")
-        header.setObjectName("section_header")
-        outer.addWidget(header)
+        self._header = QLabel("PROF. ANNOTATE'S WORKSHOP")
+        self._header.setObjectName("section_header")
+        outer.addWidget(self._header)
 
         # Stacked: present (working) ←→ absent (summoned)
         self._stack = QStackedWidget()
@@ -83,6 +80,7 @@ class ProfWidget(QFrame):
         self._stack.addWidget(self._build_absent_page())  # index 1
         self._stack.setCurrentIndex(0)
         outer.addWidget(self._stack, stretch=1)
+        self.setMinimumHeight(self._present_min_h)
 
     def _build_present_page(self) -> QWidget:
         page = QWidget()
@@ -90,7 +88,7 @@ class ProfWidget(QFrame):
         layout.setContentsMargins(12, 8, 12, 10)
         layout.setSpacing(12)
 
-        # ── Portrait column (width adjusted in `_apply_tier`) ────────────────
+        # ── Portrait column ──────────────────────────────────────────────────
         self._portrait_label = QLabel(PROF_FRAMES[0])
         self._portrait_label.setObjectName("prof_portrait")
         self._portrait_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -98,6 +96,11 @@ class ProfWidget(QFrame):
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter
         )
         layout.addWidget(self._portrait_label, alignment=Qt.AlignmentFlag.AlignTop)
+        # Never squeeze Prof.: the workshop is at least as tall as his portrait.
+        margins = layout.contentsMargins()
+        self._present_min_h = (
+            self._portrait_label.sizeHint().height() + margins.top() + margins.bottom() + 4
+        )
 
         # ── Right column: status + glyph feed ────────────────────────────────
         right = QVBoxLayout()
@@ -115,7 +118,7 @@ class ProfWidget(QFrame):
         self._feed_layout.setSpacing(0)
 
         self._feed_labels: list[QLabel] = []
-        # Build with placeholder lines — `_apply_tier` will replace these
+        # Build with placeholder lines — `_fit` will replace these
         # with the correct count for the active screen size.
         self._rebuild_feed_lines(3)
 
@@ -144,7 +147,7 @@ class ProfWidget(QFrame):
         layout.addStretch(1)
         return page
 
-    # ── Tier / resize handling ───────────────────────────────────────────────
+    # ── Resize handling ──────────────────────────────────────────────────────
 
     def _rebuild_feed_lines(self, count: int) -> None:
         # Clear existing
@@ -165,46 +168,17 @@ class ProfWidget(QFrame):
             self._feed_layout.addWidget(lbl)
             self._feed_labels.append(lbl)
 
-    def _apply_tier(self) -> None:
-        """Reconcile portrait variant + feed dimensions to the current size."""
+    def _fit(self) -> None:
+        """Fit the glyph feed around the portrait at the current size."""
         avail_w = self.width()
-        avail_h = max(0, self.height() - 30)  # subtract header height
-        # Reserve ~140 px for the status + glyph feed; the rest goes to the
-        # portrait, capped at the small portrait's natural width.
-        portrait_budget_w = max(60, min(avail_w - 140, portrait_column_width("compact")))
-        portrait_budget_h = max(80, avail_h - 40)
-        tier = prof_portrait_tier(
-            available_height=portrait_budget_h,
-            available_width=portrait_budget_w,
-        )
-
-        if tier == self._current_tier:
-            # Still recompute the feed line width — width may have changed
-            # even though the tier didn't.
-            self._maybe_resize_feed_width(avail_w, portrait_budget_w)
-            return
-        self._current_tier = tier
-
-        # Resize portrait column to the tier's natural width.
-        col_w = min(portrait_column_width(tier), portrait_budget_w)
-        self._portrait_label.setFixedWidth(max(60, col_w))
-
-        # Pick the right animation frame set for this tier.
-        frames = PROF_FRAMES_TINY if tier == "tiny" else PROF_FRAMES
-        self._frames = frames
-        self._frame_idx %= len(frames)
-        self._portrait_label.setText(frames[self._frame_idx])
-
-        # Recompute glyph feed line count from available height.
-        # Each feed line ≈ 18 px; reserve 30 px for the status line.
+        header_h = self._header.sizeHint().height() if self._header.isVisibleTo(self) else 0
+        avail_h = max(0, self.height() - header_h)
+        portrait_w = self._portrait_label.sizeHint().width()
+        # Each feed line ≈ 18 px; ~40 px go to the status line and margins.
         line_count = max(1, min(4, (avail_h - 40) // 18))
-        # For tiny tier, prefer 1 line so the portrait dominates.
-        if tier == "tiny":
-            line_count = 1
-        elif tier == "compact":
-            line_count = min(line_count, 2)
-        self._maybe_resize_feed_width(avail_w, col_w)
-        self._rebuild_feed_lines(line_count)
+        self._maybe_resize_feed_width(avail_w, portrait_w)
+        if line_count != len(self._feed_labels):
+            self._rebuild_feed_lines(line_count)
 
     def _maybe_resize_feed_width(self, total_w: int, portrait_w: int) -> None:
         """Pick a glyph-line width that fills the right column without wrap."""
@@ -228,7 +202,7 @@ class ProfWidget(QFrame):
         # The first resizeEvent fires before show — defer until we have a
         # meaningful width.
         if self.width() > 10 and self.height() > 10:
-            self._apply_tier()
+            self._fit()
 
     # ── Master timer ─────────────────────────────────────────────────────────
     # All three animation loops are driven from one 180 ms tick. Phase
@@ -267,9 +241,8 @@ class ProfWidget(QFrame):
             self._phase = 0
 
     def _tick_portrait(self) -> None:
-        frames = getattr(self, "_frames", PROF_FRAMES)
-        self._frame_idx = (self._frame_idx + 1) % len(frames)
-        self._portrait_label.setText(frames[self._frame_idx])
+        self._frame_idx = (self._frame_idx + 1) % len(PROF_FRAMES)
+        self._portrait_label.setText(PROF_FRAMES[self._frame_idx])
 
     def _tick_status(self) -> None:
         # Pick a new task that isn't the same as the current one.

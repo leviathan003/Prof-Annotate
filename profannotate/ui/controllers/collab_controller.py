@@ -129,6 +129,7 @@ class CollabController(QObject):
         self._warned.clear()
         self._keys_cache = ((), [])
         self._w.file_explorer.set_collab(None)
+        self._w.nav_strip.set_collab(False)
         self._w.stats_panel.set_collab(None)
 
     @property
@@ -137,6 +138,7 @@ class CollabController(QObject):
 
     def _attach(self) -> None:
         self._w.file_explorer.set_collab(self.view)
+        self._w.nav_strip.set_collab(True)
         self._w.stats_panel.set_collab(self.state, self.me)
 
     def _replay(self) -> None:
@@ -158,7 +160,7 @@ class CollabController(QObject):
                 self._loading = False
                 logger.warning("Reading the progress logs failed: %s", msg)
 
-        run_in_pool(log.replay, _done, _failed)
+        run_in_pool(log.replay, _done, _failed, owner=self._w)
 
     def _set_state(self, state: CollabState) -> None:
         self.state = state

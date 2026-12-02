@@ -1,13 +1,13 @@
 # Benchmarks
 
-`scripts/bench_index.py` measures indexing, navigation and image prefetch on a
+`tools/bench_index.py` measures indexing, navigation and image prefetch on a
 synthetic structured dataset. It generates the dataset once (tiny JPEGs, 19
 keypoint labels on about 60% of the images, 10% in val) and reuses it.
 
 ```bash
-python scripts/bench_index.py                                   # 10k and 100k images, 64x48
-python scripts/bench_index.py --sizes 2000 --image-size 1920x1080   # realistic decode cost
-python scripts/bench_index.py --json results.json
+python tools/bench_index.py                                   # 10k and 100k images, 64x48
+python tools/bench_index.py --sizes 2000 --image-size 1920x1080   # realistic decode cost
+python tools/bench_index.py --json results.json
 pytest -m bench                                                 # asserts the targets reached so far
 ```
 
@@ -216,6 +216,82 @@ a prefetch hit 1.6-2.3 ms < 50 ms; decoded frames stay within the budget
 - HD jump display rose from 21 to 37 ms: frames are decoded to 32-bit (8.3 MB
   instead of 6.2 MB per full-HD frame) and two workers decode at once. Still
   well under the 50 ms display target.
+
+### 1.2.0: startup, memory and auto-annotation
+
+**Startup** (`tools/bench_startup.py`: the real `app.main()` in fresh
+processes, throwaway HOME, offscreen; medians, ms since the process started):
+
+| milestone | before (503f1da) | 1.2.0 |
+|---|---|---|
+| splash on screen | 855 | 515–653 |
+| window ready (sample dataset) | 2314 | 1162–1321 |
+| first image (sample dataset) | 2490 | 1330–1519 |
+| window ready (real 18,379-image dataset) | 2476 | 1313 |
+| first image (real 18,379-image dataset)\* | 4488 | 3376 |
+
+\* includes copying the dataset's 18k image links into the benchmark's
+scratch folder, the same in both columns.
+
+What changed:
+- The splash shows right after the QApplication and theme, and the window is
+  built behind it. It used to be built first, with a fixed 1.4 s splash
+  after it. The splash now stays at least 600 ms and closes as soon as the
+  window is ready. Pillow's plugins load behind the splash.
+- Icons render lazily (a `QIconEngine` per icon: only the sizes, modes and
+  states Qt asks for). It was 163 SVG renders when the window was built.
+- onnxruntime and OpenCV still load only on the first auto-annotation.
+- The packaged binary keeps its unpacked files (about 645 MB) in the user
+  cache, one folder per build (`--onefile-tempdir-spec`), instead of writing
+  them to a fresh temp folder and deleting them on every launch. Older builds'
+  folders are pruned after start. This saves the writes, not the time: the
+  onefile wrapper still takes about 1.8 s per launch to decompress and check
+  its payload (`--version` through the wrapper: 1.8–2.0 s, cold or cached;
+  the unpacked program itself: 55 ms). Installing the unpacked app instead of
+  the single file would remove that wait; it is not done yet.
+
+**Memory** (RSS, MB):
+
+| state | before | 1.2.0 |
+|---|---|---|
+| window idle | 155 | 157 |
+| an image on the canvas | 210 | 209 |
+| model loaded after an auto-annotation | 418 (peak 432) | 414 (peak 431) |
+| model released | 253 | 257 |
+
+The model costs about 200 MB while loaded, so it now unloads after
+**2 minutes** idle (was 5; Settings → Performance → Keep model loaded), and
+when you switch datasets. The ~45 MB left after the release is the
+onnxruntime and OpenCV libraries staying mapped. While idle, the only timer
+running is the workshop's 180 ms animation, and none runs when the workshop
+is folded or the window is minimised.
+
+**Auto-annotation** (`tools/bench_inference.py`, 50 public val photos,
+measured while the machine was also busy, so approximate):
+
+| metric | before (auto threads) | 1.2.0 (auto threads) | before (4 cores) | 1.2.0 (4 cores) |
+|---|---|---|---|---|
+| bulk images/s | 1.888 | **2.123 (+12%)** | 1.10–1.15 | 1.08–1.16 |
+| bulk ms/image | 530 | 471 | 870–905 | 863–922 |
+| 2nd and later single auto-annotate (ms) | 848 | **544 (−36%)** | 1056–1213 | 839–866 |
+| first single auto-annotate (ms) | 965 | 880 | 1164–1230 | 1207–1228 |
+| postprocess, 1 / 10 / 40 people (ms) | 48 / 59 / 145 | 26 / 36 / 95 | 27 / 52 / 133 | 17 / 32 / 80 |
+| peak RSS (MB) | 408 | 467 | 401–407 | 466–472 |
+
+Outputs are bit-identical to the old code: 236 detections with masks on the
+50 photos, plus synthetic tensors. Pinned to 4 cores, bulk throughput didn't
+change: onnxruntime's threads already fill them, so overlapping decode and
+postprocess has no spare CPU.
+
+**Real dataset** (the 19-keypoint set, 18,379 public photos and 131k people;
+`PROFANNOTATE_REAL_DATASET=… pytest tests/realdata`):
+- Every label reads back identically after parse → write → parse.
+- Stepping through 150 real photos: median step under 250 ms, each with its
+  own label.
+- The model finds people on every sampled photo, with a proposal centred on a
+  labelled person on at least 90% of them. The labels' boxes hug the
+  keypoints (+5 px) while the model boxes the whole person, so IoU isn't the
+  right yardstick here.
 
 ### Still open
 

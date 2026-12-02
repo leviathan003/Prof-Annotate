@@ -35,6 +35,10 @@ def test_template_names_the_app_id() -> None:
     assert entry["StartupWMClass"] == APP_ID
     assert entry["Type"] == "Application"
     assert "Graphics" in entry["Categories"]
+    # One main category, or menus may list the app more than once.
+    main = {"AudioVideo", "Audio", "Video", "Development", "Education", "Game", "Graphics",
+            "Network", "Office", "Science", "Settings", "System", "Utility"}
+    assert len([c for c in entry["Categories"].split(";") if c in main]) == 1
 
 
 def test_exec_quoting_follows_the_spec() -> None:

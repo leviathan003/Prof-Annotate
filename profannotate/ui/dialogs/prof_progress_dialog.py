@@ -14,25 +14,19 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QDialog,
     QFrame,
-    QHBoxLayout,
     QLabel,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from profannotate.ui.dialogs._parent import dialog_parent
-from profannotate.ui.dialogs._prof_layout import (
-    _screen_metrics,
-    build_prof_column,
-    screen_aware_size,
-)
+from profannotate.ui.dialogs._prof_layout import _screen_metrics
+from profannotate.ui.dialogs.prof_dialog import ProfDialog
 from profannotate.ui.prof_annotate import PROF_FRAMES
+from profannotate.ui.theme import set_state
 
 
-class ProfProgressDialog(QDialog):
+class ProfProgressDialog(ProfDialog):
     """Live progress popup. Prof. is animated; the caller streams log lines.
 
     The dialog is intentionally non-cancellable — the surrounding code is
@@ -45,62 +39,22 @@ class ProfProgressDialog(QDialog):
         subtitle: str = "Patience — the best work is never rushed.",
         parent: Optional[QWidget] = None,
     ) -> None:
-        parent = dialog_parent(parent)  # never a parentless (tiled) window
-        super().__init__(parent, Qt.WindowType.FramelessWindowHint)
-        self.setModal(True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-
+        super().__init__(parent, width=(640, 360), margins=(22, 22, 22, 22))
+        self.body.setSpacing(10)
         self._frame_idx = 0
         self._log_map: dict[str, QLabel] = {}
-
-        self._build_ui(title, subtitle, parent)
+        self._build_ui(title, subtitle)
         self._start_animation()
 
     # ── UI ───────────────────────────────────────────────────────────────────
 
-    def _build_ui(self, title: str, subtitle: str, parent: Optional[QWidget]) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        frame = QFrame()
-        frame.setObjectName("overlay_dialog")
-        chosen_w = screen_aware_size(frame, preferred_w=640, min_w=360, parent=parent)
-        frame.setMinimumWidth(chosen_w)
-
-        outer_h = QHBoxLayout(frame)
-        outer_h.setContentsMargins(22, 22, 22, 22)
-        outer_h.setSpacing(18)
-
-        # ── Prof.'s animated portrait column ────────────────────────────────
-        prof_col_widget, _ = build_prof_column(parent, size="compact")
-        # Replace the static portrait inside the column with our animated label.
-        # `build_prof_column` puts the QLabel first; grab it so we can swap text.
-        labels = prof_col_widget.findChildren(QLabel)
-        # Find the portrait label (object_name == "prof_portrait")
-        self._portrait = next(
-            (lbl for lbl in labels if lbl.objectName() == "prof_portrait"),
-            labels[0],
-        )
-        # Seed the portrait with the first animation frame so it doesn't sit
-        # on the static PROF_PORTRAIT_SMALL.
+    def _build_ui(self, title: str, subtitle: str) -> None:
+        # Prof.'s portrait animates: seed it with the first frame.
+        self._portrait = self.portrait_column.findChild(QLabel, "prof_portrait")
         self._portrait.setText(PROF_FRAMES[0])
-        outer_h.addWidget(prof_col_widget)
 
-        # ── Right column: title + subtitle + log feed ───────────────────────
-        right = QVBoxLayout()
-        right.setSpacing(10)
-
-        t = QLabel(title)
-        t.setObjectName("dialog_title")
-        t.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        t.setWordWrap(True)
-        right.addWidget(t)
-
-        s = QLabel(subtitle)
-        s.setObjectName("dialog_body")
-        s.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        s.setWordWrap(True)
-        right.addWidget(s)
+        self.add_title(title)
+        self.add_text(subtitle)
 
         # ── Log feed (scrollable) ────────────────────────────────────────────
         self._log_frame = QFrame()
@@ -110,23 +64,12 @@ class ProfProgressDialog(QDialog):
         self._log_layout.setSpacing(3)
         self._log_layout.addStretch(1)  # pushes new entries to the top
 
-        scroll = QScrollArea()
-        scroll.setObjectName("prof_speech_scroll")
-        scroll.setWidget(self._log_frame)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-
-        metrics = _screen_metrics(parent)
-        scroll.setMinimumHeight(140)
-        scroll.setMaximumHeight(max(160, int(metrics.height * 0.45)))
-        self._scroll = scroll
-        right.addWidget(scroll, stretch=1)
-
-        outer_h.addLayout(right, stretch=1)
-
-        outer.addWidget(frame, alignment=Qt.AlignmentFlag.AlignCenter)
+        metrics = _screen_metrics(self.screen_metrics_parent())
+        self._scroll = self.add_scroll(
+            self._log_frame,
+            min_height=140,
+            max_height=max(160, int(metrics.height * 0.45)),
+        )
 
     # ── Animation ────────────────────────────────────────────────────────────
 
@@ -159,10 +102,8 @@ class ProfProgressDialog(QDialog):
         flip its state via `update_log`."""
         lbl = QLabel(message)
         lbl.setObjectName("exec_log_line")
-        lbl.setProperty("state", state)
         lbl.setWordWrap(True)
-        lbl.style().unpolish(lbl)
-        lbl.style().polish(lbl)
+        set_state(lbl, "state", state)
         # Insert above the stretch so newest line is at the bottom of the list.
         self._log_layout.insertWidget(self._log_layout.count() - 1, lbl)
         self._log_map[message] = lbl
@@ -181,9 +122,7 @@ class ProfProgressDialog(QDialog):
         )
         if lbl is None:
             return
-        lbl.setProperty("state", state)
-        lbl.style().unpolish(lbl)
-        lbl.style().polish(lbl)
+        set_state(lbl, "state", state)
 
     def status(self, message: str, state: str = "active") -> QLabel:
         """Convenience: either add or update the log entry depending on

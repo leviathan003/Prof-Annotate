@@ -4,8 +4,7 @@ Shared helpers for Prof.-flavored popups.
 
 Two responsibilities:
  - `screen_aware_size(...)`  — clamp dialog dimensions to the active screen.
- - `build_prof_column(...)`  — assemble a portrait column whose size scales
-   with the active screen (compact ASCII on small displays, full art on big).
+ - `build_prof_column(...)`  — Prof.'s portrait with his name under it.
 """
 
 from __future__ import annotations
@@ -16,11 +15,9 @@ from typing import Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
-from profannotate.ui.prof_annotate import (
-    PROF_PORTRAIT_SMALL,
-    PROF_PORTRAIT_TINY,
-)
-from profannotate.utils.ui_scaling import portrait_column_width, prof_portrait_tier
+from profannotate.ui.prof_annotate import PROF_PORTRAIT
+
+PORTRAIT_COLUMN_WIDTH = 112  # the portrait and "PROF. / ANNOTATE" under it
 
 # ── Screen sampling ──────────────────────────────────────────────────────────
 
@@ -91,72 +88,33 @@ def screen_aware_size(
 # ── Prof. portrait column ────────────────────────────────────────────────────
 
 
-@dataclass(frozen=True)
-class ProfColumnTuning:
-    """How to scale Prof's portrait based on the active screen + size hint."""
-
-    portrait_text: str
-    column_width: int
-    name_size_px: int
-
-
-def _tune_prof_column(
-    parent: Optional[QWidget],
-    requested_size: str,
-) -> ProfColumnTuning:
-    """Pick the right portrait variant + column width for the active screen."""
-    m = _screen_metrics(parent)
-    from profannotate.utils.ui_scaling import ScreenInfo
-
-    tier = prof_portrait_tier(
-        screen_info=ScreenInfo(width=m.width, height=m.height),
-        prefer=requested_size,
-    )
-    if tier == "compact":
-        return ProfColumnTuning(
-            portrait_text=PROF_PORTRAIT_SMALL,
-            column_width=portrait_column_width("compact"),
-            name_size_px=9,
-        )
-    # tiny
-    return ProfColumnTuning(
-        portrait_text=PROF_PORTRAIT_TINY,
-        column_width=portrait_column_width("tiny"),
-        name_size_px=8,
-    )
-
-
 def build_prof_column(
-    parent: Optional[QWidget],
+    parent: Optional[QWidget] = None,
     *,
-    size: str = "compact",
     name_text: str = "PROF. ANNOTATE",
 ) -> tuple[QWidget, int]:
-    """Construct a fixed-width portrait column showing Prof.
-
-    `size` is "compact" (the small portrait, used everywhere) or "tiny".
-
-    Returns `(column_widget, column_width_px)`.
-    """
-    tune = _tune_prof_column(parent, size)
+    """A fixed-width column: Prof.'s portrait, his name below it.
+    Returns `(column_widget, column_width_px)`."""
+    del parent  # one portrait at every screen size
 
     col_widget = QWidget()
+    col_widget.setObjectName("prof_column")  # transparent: sits on the dialog's scroll
     col_layout = QVBoxLayout(col_widget)
     col_layout.setContentsMargins(0, 0, 0, 0)
     col_layout.setSpacing(4)
 
-    portrait = QLabel(tune.portrait_text)
+    portrait = QLabel(PROF_PORTRAIT)
     portrait.setObjectName("prof_portrait")
     portrait.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
     portrait.setTextFormat(Qt.TextFormat.PlainText)
     col_layout.addWidget(portrait)
 
-    name = QLabel(name_text)
+    name = QLabel(name_text.replace(". ", ".\n", 1))  # "PROF." over "ANNOTATE"
     name.setObjectName("prof_name")
     name.setAlignment(Qt.AlignmentFlag.AlignHCenter)
     col_layout.addWidget(name)
 
     col_layout.addStretch(1)
 
-    col_widget.setFixedWidth(tune.column_width)
-    return col_widget, tune.column_width
+    col_widget.setFixedWidth(PORTRAIT_COLUMN_WIDTH)
+    return col_widget, PORTRAIT_COLUMN_WIDTH

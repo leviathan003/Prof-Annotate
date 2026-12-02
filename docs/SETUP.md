@@ -85,3 +85,44 @@ The `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` variables move the 
 
 The portable Linux binary adds itself to the application menu on its first run: it writes `~/.local/share/applications/io.github.leviathan003.ProfAnnotate.desktop` and the app icon under `~/.local/share/icons/hicolor/`. If the binary is moved, the entry is updated the next time it starts. Wayland compositors (Hyprland, KDE, GNOME) take the window's icon from this entry, since Wayland has no per-window icon. Settings > Integration turns this off, removes the entry, or adds it for a copy run from source.
 
+
+From a terminal the same is available without starting the app:
+
+```bash
+./ProfAnnotate-linux-x86_64 --integrate            # add the menu entry and icon now
+./ProfAnnotate-linux-x86_64 --remove-integration   # remove them; the app stops re-adding them
+./ProfAnnotate-linux-x86_64 --version
+```
+
+The release's `ProfAnnotate-linux-x86_64.tar.gz` holds the binary, its icon (`profannotate.png`, so a file manager shows it next to the binary — an ELF file can't carry its own icon) and `install.sh`, which copies the binary to `~/.local/bin/ProfAnnotate` (or `$PREFIX/bin`) and runs `--integrate`; `./install.sh --uninstall` removes both. Nothing needs root.
+
+## Developer tools
+
+`scripts/` holds the shell scripts (`setup.sh`); the Python helpers are in `tools/`:
+
+- `tools/bench_index.py` — indexing, navigation and prefetch benchmark (docs/BENCHMARKS.md)
+- `tools/bench_inference.py` — auto-annotation latency and bulk throughput on the CPU
+- `tools/check_coverage.py` — the CI coverage floors (core/utils 70%, ui 40%)
+- `tools/check_exe_resources.py` — checks the Windows exe carries its icon and version resources
+- `tools/make_fixture_dataset.py` — rebuilds the committed test dataset (dataset/)
+- `tools/bench_startup.py` — startup time and memory of the real app, milestone by milestone
+- `tools/simulate_collab.py` — several annotators editing, marking, claiming and syncing one shared dataset at random; checks they all converge
+- `tools/screenshots.py` — regenerates the screenshots in `docs/images` from the real app
+- `tools/record_demo.py` — records a narrated usage video of the real app (offscreen, with cursor, keystrokes and captions; needs `ffmpeg`)
+
+Tests that need a real dataset (never in the repo or CI) run on a copy of one:
+
+```bash
+PROFANNOTATE_REAL_DATASET=/path/to/dataset-copy pytest tests/realdata -v
+```
+
+## Startup and memory
+
+The splash appears at once and the window is built behind it. On a typical
+laptop the window is ready in about 1.3 s, and a dataset's first image shows
+shortly after (from source; the single-file Linux binary first spends about
+2 s unpacking-and-checking itself on each launch). It keeps those files in
+`~/.cache/ProfAnnotate/` rather than rewriting them every time; older builds'
+folders there are removed automatically. The auto-annotation model takes about 200 MB while
+loaded and unloads after 2 minutes idle (Settings → Performance). Numbers are
+in [BENCHMARKS.md](BENCHMARKS.md).

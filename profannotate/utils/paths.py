@@ -24,6 +24,8 @@ utils.settings.migrate_legacy moves it over once.
 
 from __future__ import annotations
 
+import re
+
 import os
 import sys
 from pathlib import Path
@@ -79,3 +81,38 @@ def settings_file() -> Path:
 def legacy_dir() -> Path:
     """Where v1 kept preferences, layout, sessions and logs."""
     return Path.home() / ".profannotate"
+
+
+def prune_old_unpacks(current: Path | None = None) -> list[Path]:
+    """The packaged app unpacks itself once per build into
+    <cache>/ProfAnnotate/<version>-<stamp> (build/nuitka_build.py). Remove
+    the folders of other builds; returns what was removed. Best effort: a
+    folder still in use (another copy running) is skipped on Windows and
+    survives on Linux until that copy exits."""
+    import shutil
+
+    from profannotate.config.constants import _PACKAGE_ROOT
+
+    here = Path(current or _PACKAGE_ROOT).resolve()
+    parent = here.parent
+    if parent.name != "ProfAnnotate" or not parent.is_dir():
+        return []  # not a cached onefile unpack (a source run, or a temp unpack)
+    removed = []
+    for old in parent.iterdir():
+        if old.is_dir() and old != here and re.fullmatch(r"\d[\w.+-]*-\d{8}T\d{6}", old.name):
+            shutil.rmtree(old, ignore_errors=True)
+            if not old.exists():
+                removed.append(old)
+    return removed
+
+
+def display_path(path: str | Path) -> str:
+    """`path` as the interface shows it: the home folder abbreviated to `~`
+    (shorter, and no user name in screenshots or screen shares)."""
+    p = Path(path)
+    try:
+        rel = p.expanduser().resolve().relative_to(Path.home().resolve())
+    except (ValueError, OSError, RuntimeError):
+        return str(p)
+    return "~" if str(rel) == "." else str(Path("~") / rel)
+

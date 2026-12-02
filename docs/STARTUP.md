@@ -1,73 +1,61 @@
 # Startup and Tutorial
-Upon successful startup, the user will be greeted by Prof Annotate, the enigmatic entity that acts as the personification of the annotation software. He will be the guide, helper and teacher who shall alert, enquire and provide the tutorial on his workshop to the annotator.
 
-After startup the annotator is greeted with a tutoial page, if by any chance the page is not started, the annotator can themselves start the tutorial by clicking on the Tutorial button on the top right of the panel beside the Keybindings button. 
+When the app starts, Prof. Annotate greets you on the splash screen while the window is built behind it. He is the app's guide: he narrates the tutorial, asks before anything destructive, and explains what went wrong when something does.
 
-![App Screenshot](./images/tutorial-btn.png)
+![Splash screen](./images/splashscreen.png)
 
+Before a dataset is open, the canvas and the file explorer offer to open one (`Ctrl+O`) or create one from a folder of images.
 
-After clicking, the following window will start up commencing the tutorial. 
+![First start: open or create a dataset](./images/empty-state.png)
 
-![App Screenshot](./images/tutorial-start.png)
+## The tutorial
 
-## Tutorial
+On the first start Prof. offers a short tour. Replay it any time with **Tutorial** in the top bar.
 
-1. Click on the Begin the Tour button to start the tutorial.
+![The tutorial's first page](./images/tutorial-start.png)
 
-![App Screenshot](./images/tutorial-start-btn.png)
+**Begin the Tour** starts it. `Enter` or **Next** moves on, **Back** returns a step, and **Skip Tutorial** ends it. Each step dims the window except the part it describes.
 
-After this the annotator may press Enter key or Click on the Next button to proceed to the next step. They may also choose to click on the Back button to go back to the previous step. Optionally, they may click on the Skip button to skip the tutorial and proceed to the main application.
+![A tutorial step: the inspector](./images/tutorial-step.jpg)
 
-2. Create a Dataset Button:
+The nine steps:
 
-![App Screenshot](./images/create-new-dataset.png)
+1. **The top bar.** New dataset and Open on the left. On the right, Tutorial, Keys (every shortcut), Settings and Help.
 
-This button allows the annotator to open a dataset as a new dataset, post which they will be provided options on how they wish to start working on it. For details please refer to the CreateNewDataset.md file.
+   ![The top bar](./images/top-bar.png)
 
-3. The File Explorer:
+2. **The file explorer.** Your dataset's train and val images, coloured by state: green labelled, yellow unsaved, red without a label. `Ctrl+P` filters by name, and the menus filter by split and label state. On a shared dataset, the chips filter by progress mark and show each mark's count.
 
-![App Screenshot](./images/file-explorer.png)
+   ![The file explorer](./images/file-explorer.png)
 
-This section allows the annotator to browse and select files from their local machine to annotate. The annotator can press Ctrl + O to open a folder and Ctrl + F to open a file. The files whose names are shown in green color have existing annotations and can be edited. The files that are shown in yellow color have no existing annotations and are currently annotated from scratch. The files are shown in red color are the files that do not have any annotation file mapped to them.
+3. **The stats panel.** Image counts, how much is annotated, every class with its instance and image counts and, on a shared dataset, each annotator's progress.
 
-4. The Stats Panel:
+   ![The stats panel](./images/stats-panel.png)
 
-![App Screenshot](./images/stats-panel.png)
+4. **The tool strip.** Show or hide boxes, keypoints and masks (`Ctrl+1`–`Ctrl+3`); draw a box (`B`), keypoints (`K`) or a mask (`S`); **Auto** lets Prof. annotate the image (`Ctrl+Shift+A`); undo, redo and save on the right.
 
-The stats panel where the annotator can at a glance see the train/val split, total images in the dataset, number of files that are annotated, number of files that are missing annotations, number of corrupted images, and classes of annotated objects and their respective counts.
+   ![The tool strip](./images/tool-strip.png)
 
-5. The Modality Toggles Panel: 
+5. **The canvas.** Where you draw and edit. Middle-click pans, the wheel zooms, `Esc` leaves a drawing mode. The banner in the corner shows the active mode.
 
-![App Screenshot](./images/modality-toggles.png)
+   ![The canvas in box mode](./images/canvas.jpg)
 
-This panel shows bbox(bounding boxes), kpts(keypoints), and mask(segmentation masks). The annotator can toggle these modalities on and off to switch between them from the overlayed view of the annotations on the current image.
+6. **The navigation strip.** Previous and next (`A` / `D` or the arrow keys), the image's position, Next todo (`N`) on a shared dataset, and the dataset's progress.
 
-6. The Canvas:
+   ![The navigation strip](./images/nav-strip.png)
 
-![App Screenshot](./images/canvas.png)
+7. **The inspector.** Five tabs: **Instances** (every instance on the image; click to select, double-click for its JSON), **data.yaml**, **JSON** (the selected instance, editable), **History** and **Git**.
 
-The canvas is the place where the annotator will be editing/drawing annotations on the current image.
+   ![The JSON tab](./images/json-viewer.png)
 
-7. The JSON Viewer: 
+   ![The data.yaml tab](./images/data-yaml.png)
 
-![App Screenshot](./images/json-viewer.png)
+8. **Prof.'s workshop.** Prof. works here while you annotate. Click its header to fold it away.
 
-In this section, the current selected annotation can be viewed and edited very easily as a json object. 
+9. **The keybindings.** **Keys** in the top bar lists every shortcut.
 
-8. The 'data.yaml' Editor: 
+![The end of the tutorial](./images/tutorial-conclusion.png)
 
-![App Screenshot](./images/data-yaml.png)
+---
 
-data.yaml is a pivotal file that contains the dataset configuration and metadata. This file is used to define the dataset structure, classes, and other metadata that are used by the annotator and the model training process. The contents of the data.yaml file is displayed in this section and is editable directly via the in-built text editor with an autosave feature that saves the file to disk periodically when edited.
-
-9. Keybindings Button: 
-
-![App Screenshot](./images/keybindings-btn.png)
-
-This button is pivotal as it shows all the keybindings available to the annotator. Since the focus of the application is productivity, the keybindings are designed to be intuitive and easy to remember, so the annotator can quickly perform common tasks without needing to refer to a manual.
-
-10. Conclusion: 
-
-![App Screenshot](./images/tutorial-conclusion.png)
-
-After providing an overview of the UI, Prof Annotate leaves it in the good hands of the annotator, who shall use his workshop for performing annotations on images.
+<sub>Photos in these screenshots come from public datasets: WIDER FACE (CC BY-NC-ND 4.0) and OCHuman (image rights remain with their sources). They are shown to illustrate the app.</sub>

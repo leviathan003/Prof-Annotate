@@ -26,6 +26,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QFrame, QLabel, QPlainTextEdit, QVBoxLayout
 
+from profannotate.ui.theme import tokens
 from profannotate.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -45,11 +46,11 @@ class _YamlHighlighter(QSyntaxHighlighter):
             return f
 
         self._rules = [
-            (re.compile(r"^[^:]+:"), fmt("#9CDCFE")),  # keys
-            (re.compile(r":\s*.+$"), fmt("#CE9178")),  # values
-            (re.compile(r"#.*$"), fmt("#6A9955")),  # comments
-            (re.compile(r"^\s*-\s"), fmt("#FFD700")),  # list items
-            (re.compile(r"\b\d+\.?\d*\b"), fmt("#B5CEA8")),  # numbers
+            (re.compile(r"^[^:]+:"), fmt(tokens.color("syntax_key"))),  # keys
+            (re.compile(r":\s*.+$"), fmt(tokens.color("syntax_string"))),  # values
+            (re.compile(r"#.*$"), fmt(tokens.color("syntax_comment"))),  # comments
+            (re.compile(r"^\s*-\s"), fmt(tokens.color("syntax_punct"))),  # list items
+            (re.compile(r"\b\d+\.?\d*\b"), fmt(tokens.color("syntax_number"))),  # numbers
         ]
 
     def highlightBlock(self, text: str) -> None:

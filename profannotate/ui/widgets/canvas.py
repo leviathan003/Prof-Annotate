@@ -26,10 +26,8 @@ from PySide6.QtWidgets import (
     QGraphicsPixmapItem,
     QGraphicsScene,
     QGraphicsView,
-    QGridLayout,
     QLabel,
     QVBoxLayout,
-    QWidget,
 )
 
 from profannotate.config import shortcuts as SC
@@ -68,6 +66,8 @@ from profannotate.ui.overlays.bbox_overlay import (
 from profannotate.ui.overlays.diff_overlay import DiffOverlay
 from profannotate.ui.overlays.keypoint_overlay import KeypointOverlay
 from profannotate.ui.overlays.segmentation_overlay import SegmentationOverlay
+from profannotate.ui.theme import set_state
+from profannotate.ui.widgets.empty_state import EmptyState
 from profannotate.ui.widgets.image_prefetcher import ImagePrefetcher, label_key
 
 _DIFF_BANNER = "[ DIFF PREVIEW ]  Enter = accept  ·  Esc = reject"
@@ -89,6 +89,10 @@ class AnnotationCanvas(QFrame):
     next_todo_requested = Signal()  # N: next todo image in the annotator's batch
     instance_selected = Signal(object, int)
     instance_deselected = Signal()
+    draw_mode_changed = Signal(str)  # "bbox" | "kpts" | "seg" | "" (none)
+    position_changed = Signal(int, int)  # 1-based image position, total
+    open_dataset_requested = Signal()  # from the empty state
+    create_dataset_requested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -150,27 +154,6 @@ class AnnotationCanvas(QFrame):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        nav = QWidget()
-        nav.setFixedHeight(28)
-        nav_layout = QGridLayout(nav)
-        nav_layout.setContentsMargins(8, 0, 8, 0)
-        nav_layout.setColumnStretch(0, 1)
-        nav_layout.setColumnStretch(1, 0)
-        nav_layout.setColumnStretch(2, 1)
-        self._nav_label = QLabel("< 0/0 >")
-        self._nav_label.setObjectName("nav_counter")
-        self._draw_mode_label = QLabel("")
-        self._draw_mode_label.setObjectName("draw_mode_indicator")
-        self._draw_mode_label.hide()
-        nav_layout.addWidget(self._nav_label, 0, 1, alignment=Qt.AlignmentFlag.AlignCenter)
-        nav_layout.addWidget(
-            self._draw_mode_label,
-            0,
-            2,
-            alignment=Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-        )
-        layout.addWidget(nav)
-
         self._scene = QGraphicsScene(self)
         self._view = QGraphicsView(self._scene)
         self._view.setRenderHint(self._view.renderHints().Antialiasing, True)
@@ -183,11 +166,29 @@ class AnnotationCanvas(QFrame):
         self._view.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         layout.addWidget(self._view, stretch=1)
 
-        self._view.viewport().installEventFilter(self)
+        # The draw-mode / diff banner floats in the view's top-right corner
+        # and the empty state over its middle (the navigation and progress
+        # moved to the strip below the canvas, plan 4.1).
+        viewport = self._view.viewport()
+        self._draw_mode_label = QLabel("", viewport)
+        self._draw_mode_label.setObjectName("draw_mode_indicator")
+        self._draw_mode_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._draw_mode_label.hide()
+        self.empty_state = EmptyState(
+            "image",
+            "No dataset open",
+            "Open a YOLO dataset folder, or create one from a folder of images.",
+            actions=(("open", "Open dataset", "folder"), ("create", "Create dataset", "plus")),
+            parent=viewport,
+        )
+        self.empty_state.action_triggered.connect(self._on_empty_action)
+        self._position_overlays()
+
+        viewport.installEventFilter(self)
         self._view.installEventFilter(self)
 
         self._pixmap_item: Optional[QGraphicsPixmapItem] = None
-        self._set_border("unannotated")
+        self._set_border("empty")  # no image yet: a neutral frame
 
         # Decoding, label parsing and the neighbour window live here; the
         # canvas only shows what it hands over.
@@ -338,7 +339,49 @@ class AnnotationCanvas(QFrame):
         self._apply_selection_visibility()
 
     def set_nav_label(self, current: int, total: int) -> None:
-        self._nav_label.setText(f"< {current}/{total} >")
+        """The navigation strip shows it (position_changed)."""
+        self.position_changed.emit(current, total)
+
+    def draw_mode(self) -> str:
+        """The active draw mode ("" for none)."""
+        return self._active_draw_mode or ""
+
+    def toggle_draw_mode(self, mode: str) -> None:
+        """What B / K / S do; the tool strip calls it too."""
+        if self._annotations is None:
+            return
+        self._toggle_draw_mode(mode)
+        self._view.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def request_auto_annotate(self) -> None:
+        self.auto_annotate_triggered.emit()
+
+    def select_instance(self, idx: int) -> None:
+        """Select instance `idx` as a click on it would (Instances tab)."""
+        if self._annotations is None or not 0 <= idx < len(self._annotations.instances):
+            return
+        self._selected_kpt_idx = None
+        self._selected_pt_idx = None
+        self._select_instance(idx)
+        self.instance_selected.emit(self._annotations, idx)
+        self._view.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _set_banner(self, text: str) -> None:
+        self._draw_mode_label.setText(text)
+        self._position_overlays()
+
+    def _on_empty_action(self, action: str) -> None:
+        if action == "open":
+            self.open_dataset_requested.emit()
+        elif action == "create":
+            self.create_dataset_requested.emit()
+
+    def _position_overlays(self) -> None:
+        viewport = self._view.viewport()
+        self.empty_state.setGeometry(viewport.rect())
+        label = self._draw_mode_label
+        label.adjustSize()
+        label.move(max(0, viewport.width() - label.width() - 10), 8)
 
     def show_diff(
         self,
@@ -368,8 +411,8 @@ class AnnotationCanvas(QFrame):
         # Dim the existing overlays so the diff reads clearly on top.
         for item in self._bbox_items + self._kpt_items + self._seg_items:
             item.setOpacity(0.25)
-        self._draw_mode_label.setText(banner)
-        self._draw_mode_label.setStyleSheet("color: #FFD700;")
+        self._set_banner(banner)
+        set_state(self._draw_mode_label, "state", "diff")
         self._draw_mode_label.show()
         # Reclaim focus — after _set_loading(False) re-enables the canvas,
         # tab-order focus lands on the first top-bar button instead of the
@@ -400,11 +443,11 @@ class AnnotationCanvas(QFrame):
 
     def _restore_mode_label(self) -> None:
         """The banner shows the draw mode again once a diff is closed."""
-        self._draw_mode_label.setStyleSheet("")
+        set_state(self._draw_mode_label, "state", "")
         if self._active_draw_mode == "kpts":
             self._update_kpt_mode_label()
         elif self._active_draw_mode:
-            self._draw_mode_label.setText(f"[ {self._active_draw_mode.upper()} MODE ]")
+            self._set_banner(f"[ {self._active_draw_mode.upper()} MODE ]")
         else:
             self._draw_mode_label.hide()
 
@@ -466,6 +509,7 @@ class AnnotationCanvas(QFrame):
 
         self._pixmap_item = self._scene.addPixmap(pixmap)
         self._pixmap_item.setZValue(0)
+        self.empty_state.hide()
         self._scene.setSceneRect(QRectF(0, 0, w, h))
         self._view.fitInView(QRectF(0, 0, w, h), Qt.AspectRatioMode.KeepAspectRatio)
         self._zoom = 1.0
@@ -621,7 +665,7 @@ class AnnotationCanvas(QFrame):
 
     def _update_kpt_mode_label(self) -> None:
         if self._active_draw_mode == "kpts" and self._kpt_tool:
-            self._draw_mode_label.setText("[ KPTS MODE ]")
+            self._set_banner("[ KPTS MODE ]")
             self._refresh_kpt_cursor()
 
     def _refresh_kpt_cursor(self) -> None:
@@ -731,11 +775,11 @@ class AnnotationCanvas(QFrame):
         self._violation_active = False
         for item in self._bbox_items:
             item.set_violated(False)
-        self._draw_mode_label.setStyleSheet("")
+        set_state(self._draw_mode_label, "state", "")
         if self._active_draw_mode == "kpts":
             self._update_kpt_mode_label()
         elif self._active_draw_mode:
-            self._draw_mode_label.setText(f"[ {self._active_draw_mode.upper()} MODE ]")
+            self._set_banner(f"[ {self._active_draw_mode.upper()} MODE ]")
         else:
             self._draw_mode_label.hide()
 
@@ -843,19 +887,20 @@ class AnnotationCanvas(QFrame):
 
         self._deactivate_all_tools()
         self._active_draw_mode = mode
-        self._draw_mode_label.setStyleSheet("")
+        set_state(self._draw_mode_label, "state", "")
         self._draw_mode_label.show()
 
         if mode == "bbox" and self._bbox_tool:
             self._bbox_tool.activate()
-            self._draw_mode_label.setText("[ BBOX MODE ]")
+            self._set_banner("[ BBOX MODE ]")
         elif mode == "kpts" and self._kpt_tool:
             self._kpt_tool.activate()
             self._update_kpt_mode_label()
         elif mode == "seg" and self._seg_tool:
             self._seg_tool.activate()
-            self._draw_mode_label.setText("[ SEG MODE ]")
+            self._set_banner("[ SEG MODE ]")
             self._create_seg_preview()
+        self.draw_mode_changed.emit(self._active_draw_mode or "")
 
     def _deactivate_all_tools(self) -> None:
         if self._bbox_tool:
@@ -866,9 +911,10 @@ class AnnotationCanvas(QFrame):
             self._seg_tool.deactivate()
         self._remove_seg_preview()
         self._active_draw_mode = None
-        self._draw_mode_label.setStyleSheet("")
+        set_state(self._draw_mode_label, "state", "")
         self._draw_mode_label.hide()
         self._view.viewport().unsetCursor()
+        self.draw_mode_changed.emit("")
 
     def _toggle_draw_mode(self, mode: str) -> None:
         if self._active_draw_mode == mode:
@@ -982,6 +1028,8 @@ class AnnotationCanvas(QFrame):
         is_view = obj is self._view
         if is_viewport or is_view:
             t = event.type()
+            if t == QEvent.Type.Resize and is_viewport:
+                self._position_overlays()
             if t == QEvent.Type.Wheel and is_viewport:
                 self._handle_wheel(event)
                 return True

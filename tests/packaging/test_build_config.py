@@ -144,3 +144,16 @@ def test_icons_come_from_the_svg_only() -> None:
     assert "ImageDraw" not in src, "no Pillow-drawn placeholder icon"
     for script in ("build_linux.sh", "build_windows.py", "nuitka_build.py"):
         assert "ImageDraw" not in (BUILD / script).read_text(encoding="utf-8")
+
+
+def test_onefile_unpacks_once_per_version(nb, icons) -> None:
+    """Later launches reuse the unpacked files instead of extracting the
+    whole app again (startup, plan 4.3)."""
+    args = nb.nuitka_args(icons, "out")
+    version = nb.read_constant("APP_VERSION")
+    (spec,) = [a for a in args if a.startswith("--onefile-tempdir-spec=")]
+    assert re.fullmatch(
+        rf"--onefile-tempdir-spec=\{{CACHE_DIR\}}/ProfAnnotate/{re.escape(version)}-\d{{8}}T\d{{6}}", spec
+    )
+    assert "--onefile-cache-mode=cached" in args
+

@@ -1,5 +1,5 @@
 # Test fixture for Prof Annotate (tests/ and manual runs). Built by
-# scripts/make_fixture_dataset.py: real 19-keypoint labels, generated stand-in images.
+# tools/make_fixture_dataset.py: real 19-keypoint labels, generated stand-in images.
 train: "images/train"
 val: "images/val"
 names: {0: person}

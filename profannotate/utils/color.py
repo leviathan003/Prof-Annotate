@@ -11,39 +11,29 @@ from functools import lru_cache
 from PySide6.QtGui import QColor
 
 from profannotate.config.constants import (
-    BBOX_COLOR,
     DIFF_NEW_ALPHA,
-    DIFF_NEW_COLOR,
     DIFF_OLD_ALPHA,
-    DIFF_OLD_COLOR,
-    KEYPOINT_COLOR,
-    SEGMENTATION_COLOR,
     SEGMENTATION_FILL_ALPHA,
-    SKELETON_COLOR,
 )
+from profannotate.ui.theme import tokens
 
 # NOTE: every helper below is lru_cached, so the returned QColor instances
 # are SHARED. Never mutate one in place — copy first (QColor(c)) or pass it
 # to QPen/QBrush, which copy internally. All current call sites do.
 
 # Deterministic palette — cycles for class_id > len
-_CLASS_PALETTE = [
-    "#00CFFF",
-    "#FF6B6B",
-    "#FFD700",
-    "#00FF88",
-    "#CC44FF",
-    "#FF8800",
-    "#00FFFF",
-    "#FF44AA",
-    "#88FF00",
-    "#4488FF",
-    "#FF4444",
-    "#44FFAA",
-    "#FFAA44",
-    "#AA44FF",
-    "#44AAFF",
-]
+_CLASS_PALETTE = tokens.INSTANCE_PALETTE
+
+
+@lru_cache(maxsize=128)
+def token_color(name: str, alpha: int = 255) -> QColor:
+    """Colour token `name` as a (shared, cached) QColor with `alpha`."""
+    c = QColor(tokens.color(name))
+    c.setAlpha(alpha)
+    return c
+
+
+_token = token_color
 
 
 @lru_cache(maxsize=64)
@@ -56,48 +46,34 @@ def class_color(class_id: int, alpha: int = 255) -> QColor:
 
 @lru_cache(maxsize=64)
 def bbox_color(alpha: int = 255) -> QColor:
-    c = QColor(BBOX_COLOR)
-    c.setAlpha(alpha)
-    return c
+    return _token("bbox", alpha)
 
 
 @lru_cache(maxsize=64)
 def keypoint_color(alpha: int = 255) -> QColor:
-    c = QColor(KEYPOINT_COLOR)
-    c.setAlpha(alpha)
-    return c
+    return _token("keypoint", alpha)
 
 
 @lru_cache(maxsize=64)
 def skeleton_color(alpha: int = 255) -> QColor:
-    c = QColor(SKELETON_COLOR)
-    c.setAlpha(alpha)
-    return c
+    return _token("skeleton", alpha)
 
 
 @lru_cache(maxsize=64)
 def segmentation_color(alpha: int = 255) -> QColor:
-    c = QColor(SEGMENTATION_COLOR)
-    c.setAlpha(alpha)
-    return c
+    return _token("mask", alpha)
 
 
 @lru_cache(maxsize=64)
 def segmentation_fill_color() -> QColor:
-    c = QColor(SEGMENTATION_COLOR)
-    c.setAlpha(SEGMENTATION_FILL_ALPHA)
-    return c
+    return _token("mask", SEGMENTATION_FILL_ALPHA)
 
 
 @lru_cache(maxsize=64)
 def diff_old_color() -> QColor:
-    c = QColor(DIFF_OLD_COLOR)
-    c.setAlpha(DIFF_OLD_ALPHA)
-    return c
+    return _token("diff_old", DIFF_OLD_ALPHA)
 
 
 @lru_cache(maxsize=64)
 def diff_new_color() -> QColor:
-    c = QColor(DIFF_NEW_COLOR)
-    c.setAlpha(DIFF_NEW_ALPHA)
-    return c
+    return _token("diff_new", DIFF_NEW_ALPHA)

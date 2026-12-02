@@ -29,8 +29,12 @@ class LayoutController:
                 w.splitter.setSizes(sizes)
                 self._restored = True
             right = settings.get("layout/right_splitter")
-            if len(right) == 3 and sum(right) > 0:
+            if len(right) == 2 and sum(right) > 0:  # (a 1.1 three-pane value is dropped)
                 w.right_splitter.setSizes(right)
+            tab = settings.get("layout/inspector_tab")
+            if 0 <= tab < w.inspector.count():
+                w.inspector.setCurrentIndex(tab)
+            w.workshop.set_collapsed(settings.get("layout/workshop_collapsed"))
             geometry = settings.get("layout/geometry")
             if geometry:
                 w.restoreGeometry(bytes.fromhex(geometry))
@@ -55,5 +59,28 @@ class LayoutController:
             settings.set("layout/splitter", w.splitter.sizes())
             settings.set("layout/right_splitter", w.right_splitter.sizes())
             settings.set("layout/geometry", w.saveGeometry().toHex().data().decode())
+            settings.set("layout/inspector_tab", w.inspector.currentIndex())
+            settings.set("layout/workshop_collapsed", w.workshop.is_collapsed())
         except Exception:
             pass  # best effort: a read-only home must not break quitting
+
+    # ── Inspector and workshop ────────────────────────────────────────────────
+
+    def open_instance_json(self, idx: int) -> None:
+        """Double-click on the Instances tab: select it, show its JSON."""
+        w = self._w
+        w.canvas.select_instance(idx)
+        w.inspector.setCurrentWidget(w.json_editor)
+
+    def on_yaml_dirty(self, dirty: bool) -> None:
+        w = self._w
+        w.inspector.set_title(w.yaml_editor, "data.yaml •" if dirty else "data.yaml")
+
+    def on_workshop_collapsed(self, collapsed: bool) -> None:
+        if collapsed:
+            return
+        # Give the unfolded workshop its share back.
+        w = self._w
+        total = sum(w.right_splitter.sizes())
+        prof = min(right_splitter_sizes(w.height())[1], max(0, total - 200))
+        w.right_splitter.setSizes([total - prof, prof])

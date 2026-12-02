@@ -38,8 +38,10 @@ DEFAULTS: dict[str, Any] = {
     "performance/inference_threads": 0,  # 0 = onnxruntime's default
     "performance/cache_budget_mb": 0,  # decoded-image cache; 0 = by device class
     "performance/prefetch_window": 12,  # neighbours decoded ahead
+    # Model kept loaded after an auto-annotate (~200 MB while loaded); 0 = unload.
+    "performance/keep_model_minutes": 2,
     # Model
-    "model/path": "",  # "" = the bundled model
+    "model/path": "",  # "" = the bundled default; "bundled:<file>" or an absolute path
     # Linux desktop integration (.desktop + icons in ~/.local/share)
     "integration/enabled": True,
     # App state
@@ -49,6 +51,8 @@ DEFAULTS: dict[str, Any] = {
     "layout/splitter": [],
     "layout/right_splitter": [],
     "layout/geometry": "",
+    "layout/workshop_collapsed": False,  # Prof.'s workshop folded away
+    "layout/inspector_tab": 0,  # the inspector tab shown last
 }
 
 _qsettings = None

@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QWidget
 
 from profannotate.config.pose_template import reference_pose
 from profannotate.config.skeleton import get_active_schema
-from profannotate.utils.color import keypoint_color, skeleton_color
+from profannotate.utils.color import keypoint_color, skeleton_color, token_color
 
 # Region label anchors (normalized) — purely cosmetic captions for WB133.
 _REGION_LABELS = {
@@ -138,7 +138,7 @@ class SkeletonPreview(QWidget):
             r = 4.5 if name == self._highlight else (3.2 if chosen else 2.0)
             painter.setPen(outline)
             if name == self._highlight:
-                painter.setBrush(QBrush(QColor("#FFFFFF")))
+                painter.setBrush(QBrush(token_color("handle")))
             else:
                 painter.setBrush(QBrush(bright if chosen else _DIM_DOT))
             painter.drawEllipse(p, r, r)

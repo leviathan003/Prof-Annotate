@@ -97,7 +97,8 @@ def _factories(tmp: Path) -> dict:
     return {
         "ConfirmDialog": lambda: DIALOGS["ConfirmDialog"]("Title", "Body"),
         "ErrorDialog": lambda: DIALOGS["ErrorDialog"]("Message"),
-        "ProfDialog": lambda: DIALOGS["ProfDialog"]("Message"),
+        "ProfDialog": lambda: DIALOGS["ProfDialog"](),
+        "ProfMessageDialog": lambda: DIALOGS["ProfMessageDialog"]("Message"),
         "ProfProgressDialog": lambda: DIALOGS["ProfProgressDialog"](),
         "KptSelectionDialog": lambda: DIALOGS["KptSelectionDialog"](),
         "KptBulkEditDialog": lambda: DIALOGS["KptBulkEditDialog"](tmp),
@@ -170,7 +171,7 @@ def test_a_hidden_active_window_is_not_a_parent(main_window, qtbot, monkeypatch)
 
     from profannotate.ui.dialogs import _parent
 
-    stale = DIALOGS["ProfDialog"]("Closed already", parent=main_window)
+    stale = DIALOGS["ProfMessageDialog"]("Closed already", parent=main_window)
     qtbot.addWidget(stale)
     assert not stale.isVisible()
 
@@ -204,3 +205,10 @@ def test_closed_progress_dialogs_are_deleted(
     open_dataset(main_window, root)
     assert len(made) == 2
     qtbot.waitUntil(lambda: not any(shiboken6.isValid(d) for d in made), timeout=2000)
+
+
+def test_every_dialog_subclasses_prof_dialog() -> None:
+    """Plan 4.1: one frame, parent fallback and key handling for all."""
+    from profannotate.ui.dialogs.prof_dialog import ProfDialog
+
+    assert sorted(n for n, cls in DIALOGS.items() if not issubclass(cls, ProfDialog)) == []

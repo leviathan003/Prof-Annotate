@@ -76,7 +76,7 @@ def test_mark_done_writes_empty_label_records_and_moves_on(
     (ev,) = _log_lines(root)
     assert (ev["ev"], ev["v"], ev["img"], ev["by"]) == ("status", "done", "train/img_000.jpg", ME)
     assert _name(win.nav.current_entry) == "img_001.jpg"  # the next todo
-    assert _row_text(win, first) == "|-✓ img_000.jpg"
+    assert _row_text(win, first) == "├─ ✓ img_000.jpg"
     assert win.stats_panel._rows["Done"].text().startswith("1")
     assert win.collab.state.status_of("train/img_000.jpg") == "done"
 
@@ -89,9 +89,9 @@ def test_review_stays_and_todo_clears(main_window, open_dataset, make_dataset, q
     first = win.nav.current_entry
     win.collab.mark_review()
     assert win.nav.current_entry is first
-    assert _row_text(win, first) == "|-? img_000.jpg"
+    assert _row_text(win, first) == "├─ ? img_000.jpg"
     win.collab.mark_todo()
-    assert _row_text(win, first) == "|-img_000.jpg"
+    assert _row_text(win, first) == "├─ img_000.jpg"
     assert [e["v"] for e in _log_lines(root)] == ["review", "todo"]
 
 
@@ -109,7 +109,7 @@ def test_claim_batch_and_walk_it_with_n(main_window, open_dataset, make_dataset,
     assert state.claimed_by("train/img_000.jpg") == ME
     assert state.claimed_by("train/img_001.jpg") == ME
     assert state.claimed_by("train/img_002.jpg") == ""
-    assert _row_text(win, win.nav.current_entry) == "|-img_000.jpg  @me"
+    assert _row_text(win, win.nav.current_entry) == "├─ img_000.jpg  @me"
 
     # N (canvas key) goes to the next image of my batch.
     win.canvas._handle_key(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_N, Qt.KeyboardModifier.NoModifier))
@@ -184,7 +184,7 @@ def test_editing_someone_elses_claim_warns(main_window, open_dataset, make_datas
     win = main_window
     open_dataset(win, root)
     _ready(qtbot, win)
-    assert _row_text(win, win.nav.current_entry) == "|-img_000.jpg  @bob"
+    assert _row_text(win, win.nav.current_entry) == "├─ img_000.jpg  @bob"
 
     ann = win.canvas.annotations()
     ann.instances.append(Annotation(0, bbox=BBox(0.5, 0.5, 0.2, 0.2)))

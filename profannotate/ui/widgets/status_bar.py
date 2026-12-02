@@ -10,6 +10,7 @@ from typing import Optional
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QStatusBar, QWidget
 
 from profannotate.core.git.reader import AnnotationCommit
+from profannotate.ui.theme import set_state
 
 
 class StatusBar(QStatusBar):
@@ -29,18 +30,8 @@ class StatusBar(QStatusBar):
         self._annotated = self._add_field("Annotated")
         self._git_info = self._add_field("Last commit", last=True)
 
-        # Stretch on both sides forces the container to the center
-        self.addWidget(self._make_spacer(), 1)
-        self.addWidget(container, 0)
-        self.addWidget(self._make_spacer(), 1)
-
-    def _make_spacer(self) -> QWidget:
-        w = QWidget()
-        w.setSizePolicy(w.sizePolicy().horizontalPolicy(), w.sizePolicy().verticalPolicy())
-        from PySide6.QtWidgets import QSizePolicy
-
-        w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        return w
+        # Permanent, on the right: a status message (left) never hides them.
+        self.addPermanentWidget(container, 0)
 
     def _add_field(self, key: str, last: bool = False) -> QLabel:
         from PySide6.QtGui import QFont
@@ -53,14 +44,14 @@ class StatusBar(QStatusBar):
             lbl.setFont(f)
             return lbl
 
-        key_lbl = _sized(f" {key}: ", "status_field")
+        key_lbl = _sized(key, "status_field")
         val_lbl = _sized("—", "status_field_value")
 
         self._layout.addWidget(key_lbl)
         self._layout.addWidget(val_lbl)
 
         if not last:
-            sep = _sized("  │  ", "status_field")
+            sep = _sized("│", "status_sep")
             self._layout.addWidget(sep)
 
         return val_lbl
@@ -76,9 +67,9 @@ class StatusBar(QStatusBar):
         self._filename.setText(filename)
         self._dims.setText(f"{width}×{height}")
         self._corrupted.setText("Yes" if corrupted else "No")
-        self._corrupted.setStyleSheet("color: #FF4444;" if corrupted else "color: #888888;")
+        set_state(self._corrupted, "state", "bad" if corrupted else "muted")
         self._annotated.setText("Yes" if annotated else "No")
-        self._annotated.setStyleSheet("color: #00FF88;" if annotated else "color: #888888;")
+        set_state(self._annotated, "state", "good" if annotated else "muted")
 
     def update_git_info(self, commit: Optional[AnnotationCommit]) -> None:
         if commit is None:
@@ -91,4 +82,4 @@ class StatusBar(QStatusBar):
     def clear(self) -> None:
         for lbl in (self._filename, self._dims, self._corrupted, self._annotated, self._git_info):
             lbl.setText("—")
-            lbl.setStyleSheet("")
+            set_state(lbl, "state", "")

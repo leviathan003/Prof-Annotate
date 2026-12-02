@@ -27,11 +27,12 @@ from PySide6.QtWidgets import (
 )
 
 from profannotate.ui.prof_annotate import (
-    PROF_PORTRAIT_SMALL,
+    PROF_PORTRAIT,
     TUTORIAL_INTRO,
     TUTORIAL_OUTRO,
     presence,
 )
+from profannotate.ui.theme import tokens
 
 # ── Step model ───────────────────────────────────────────────────────────────
 
@@ -50,19 +51,21 @@ def _build_steps() -> list[TutorialStep]:
             title="THE TOP BAR",
             message=(
                 "Behold, Annotator — the upper rune-bar.\n\n"
-                "• 'Create New Dataset' conjures fresh structure from raw images.\n"
-                "• 'Keybindings' reveals every shortcut at your disposal.\n"
-                "• 'Help' opens the chronicles online."
+                "• 'New dataset' conjures fresh structure from raw images; "
+                "'Open' summons an existing one (Ctrl+O).\n"
+                "• On the right: 'Tutorial' replays this tour, 'Keys' lists every "
+                "binding, 'Settings' tunes the workbench, 'Help' opens the chronicles."
             ),
-            target_attr="create_btn",
+            target_attr="top_bar",
         ),
         TutorialStep(
             title="THE FILE EXPLORER",
             message=(
                 "On the left, your dataset's halls — train and val splits, "
-                "every image neatly listed.\n\n"
-                "Click an entry to summon it onto the canvas. Press Ctrl+O "
-                "to open a folder, Ctrl+F for a single image."
+                "every image listed and coloured by its state.\n\n"
+                "Ctrl+P filters by name; the menus narrow by split and label state. "
+                "On a shared dataset the chips filter by progress mark — Todo, Done, "
+                "Review, Fix, Skip — each with its live count."
             ),
             target_attr="file_explorer",
         ),
@@ -70,48 +73,64 @@ def _build_steps() -> list[TutorialStep]:
             title="THE STATS PANEL",
             message=(
                 "Beneath the explorer, your dataset's vital signs — "
-                "image counts, annotation coverage, and the balance "
-                "between train and val. Watch it, Annotator."
+                "image counts, annotation coverage, every class, and on a "
+                "shared dataset each annotator's progress. Watch it, Annotator."
             ),
             target_attr="stats_panel",
         ),
         TutorialStep(
-            title="MODALITY TOGGLES",
+            title="THE TOOL STRIP",
             message=(
-                "Above the canvas: three sigils — BBOX, KPTS, SEG. "
-                "Toggle which annotations appear.\n\n"
-                "Bind them to Ctrl+1 / Ctrl+2 / Ctrl+3 for swift dismissal."
+                "Above the canvas, your instruments.\n\n"
+                "• The three sigils show or hide boxes, keypoints and masks "
+                "(Ctrl+1 / Ctrl+2 / Ctrl+3).\n"
+                "• Then the drawing tools — box (B), keypoints (K), mask (S) — "
+                "and Auto, where I annotate the image for you (Ctrl+Shift+A).\n"
+                "• On the right: undo, redo and save."
             ),
-            target_attr="modality_selector",
+            target_attr="tool_strip",
         ),
         TutorialStep(
             title="THE CANVAS",
             message=(
                 "The arena of your craft.\n\n"
                 "• B — draw a bounding box.\n"
-                "• K — place keypoints (a bbox must rule them first).\n"
+                "• K — place keypoints (a box must rule them first).\n"
                 "• S — trace a segmentation mask.\n"
                 "• Middle-click to pan, scroll to zoom, Esc to retreat."
             ),
             target_attr="canvas",
         ),
         TutorialStep(
-            title="THE JSON ORACLE",
+            title="THE NAVIGATION STRIP",
             message=(
-                "Click any annotation and its essence appears here as JSON. "
-                "Edit the runes directly to shape the instance — the canvas "
-                "will follow your will."
+                "Beneath the canvas: step through the images (A / D or the arrow "
+                "keys), see where you stand, and watch the progress bar fill.\n\n"
+                "On a shared dataset, 'Next todo' (N) leaps to the next image "
+                "in your batch."
             ),
-            target_attr="json_editor",
+            target_attr="nav_strip",
         ),
         TutorialStep(
-            title="THE DATA.YAML SCROLL",
+            title="THE INSPECTOR",
             message=(
-                "Your dataset's manifest. Class names, keypoint definitions, "
-                "splits — all recorded here.\n\n"
-                "Ctrl+S commits your edits; idle hands trigger a quiet autosave."
+                "On the right, five tomes:\n\n"
+                "• Instances — every instance on the image; click one to select "
+                "it, double-click to open its JSON.\n"
+                "• data.yaml — your dataset's manifest (Ctrl+S saves).\n"
+                "• JSON — the selected instance, editable rune by rune.\n"
+                "• History — the label's past versions.\n"
+                "• Git — share and sync the dataset with your fellows."
             ),
-            target_attr="yaml_editor",
+            target_attr="inspector",
+        ),
+        TutorialStep(
+            title="MY WORKSHOP",
+            message=(
+                "Here I toil while you annotate. Click the header to fold my "
+                "workshop away when you need the room — I shan't be offended."
+            ),
+            target_attr="workshop",
         ),
         TutorialStep(
             title="THE KEYBINDINGS TOME",
@@ -157,11 +176,11 @@ class _TutorialOverlay(QWidget):
             full = full.subtracted(hole)
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(4, 2, 8, 210))
+        painter.setBrush(QColor(*tokens.OVERLAY_WASH))
         painter.drawPath(full)
 
         if self._target_rect is not None and not self._target_rect.isNull():
-            pen = QPen(QColor("#D4AF37"))
+            pen = QPen(QColor(tokens.color("gold")))
             pen.setWidth(2)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -190,10 +209,10 @@ class _ProfSpeechPanel(QFrame):
         outer.setContentsMargins(18, 16, 18, 16)
         outer.setSpacing(16)
 
-        # Compact portrait (left)
+        # Portrait (left)
         portrait_col = QVBoxLayout()
         portrait_col.setSpacing(2)
-        portrait = QLabel(PROF_PORTRAIT_SMALL)
+        portrait = QLabel(PROF_PORTRAIT)
         portrait.setObjectName("prof_portrait")
         portrait.setTextFormat(Qt.TextFormat.PlainText)
         portrait.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
@@ -334,9 +353,9 @@ class TutorialWalkthrough:
         if self._active:
             return
         # Intro popup first, then dive into the highlighted steps.
-        from profannotate.ui.dialogs.prof_dialog import ProfDialog
+        from profannotate.ui.dialogs.prof_dialog import ProfMessageDialog
 
-        intro = ProfDialog(
+        intro = ProfMessageDialog(
             message=TUTORIAL_INTRO,
             title="Prof. Annotate",
             primary_label="> Begin the Tour",
@@ -521,9 +540,9 @@ class TutorialWalkthrough:
         if mark_seen:
             self._mark_seen()
         if show_outro:
-            from profannotate.ui.dialogs.prof_dialog import ProfDialog
+            from profannotate.ui.dialogs.prof_dialog import ProfMessageDialog
 
-            ProfDialog(
+            ProfMessageDialog(
                 message=TUTORIAL_OUTRO,
                 title="Prof. Annotate",
                 primary_label="> So be it",

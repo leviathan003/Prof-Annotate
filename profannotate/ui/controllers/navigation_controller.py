@@ -128,6 +128,13 @@ class NavigationController(QObject):
     def prev(self) -> None:
         self.step(-1)
 
+    def refresh_position(self) -> None:
+        """Show the current position against the index as it stands now
+        (the total grows while a large dataset streams in)."""
+        index = self._w.dataset.index
+        if index is not None and self.current_entry is not None:
+            self._w.canvas.set_nav_label(self.current_idx + 1, len(index.entries))
+
     def schedule_prefetch(self) -> None:
         """Tell the prefetcher where the canvas is in the rows the arrow keys
         walk (see nav_list); it decodes the neighbours, wrapping at the ends."""
@@ -165,4 +172,4 @@ class NavigationController(QObject):
                 status.update_git_info(commit)
 
         # git log for one label file can take seconds on a big repo.
-        run_in_pool(lambda: get_last_annotation_commit(label, repo), _done)
+        run_in_pool(lambda: get_last_annotation_commit(label, repo), _done, owner=self._w)

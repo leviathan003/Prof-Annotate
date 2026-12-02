@@ -105,3 +105,19 @@ def test_data_is_fsynced_before_replace(tmp_path: Path, monkeypatch) -> None:
     )
     atomic_write_text(tmp_path / "a.txt", "x")
     assert order.index("fsync") < order.index("replace")
+
+
+def test_prune_old_unpacks_keeps_this_build_and_foreign_folders(tmp_path) -> None:
+    from profannotate.utils.paths import prune_old_unpacks
+
+    root = tmp_path / "ProfAnnotate"
+    here = root / "1.2.0-20261129T171500"
+    old = root / "1.1.0-20251001T090000"
+    same_version = root / "1.2.0-20261128T080000"
+    foreign = root / "notes"
+    for d in (here, old, same_version, foreign):
+        (d / "profannotate").mkdir(parents=True)
+    removed = prune_old_unpacks(here)
+    assert sorted(removed) == sorted([old, same_version])
+    assert here.is_dir() and foreign.is_dir()
+    assert prune_old_unpacks(tmp_path / "elsewhere" / "1.2.0-20261129T171500") == []

@@ -21,10 +21,9 @@ from PySide6.QtWidgets import (
 )
 
 from profannotate.config.constants import APP_NAME, APP_VERSION
-from profannotate.ui.dialogs._prof_layout import _screen_metrics
+from profannotate.ui.dialogs._prof_layout import PORTRAIT_COLUMN_WIDTH, _screen_metrics
 from profannotate.ui.prof_annotate import (
-    PROF_PORTRAIT_SMALL,
-    PROF_PORTRAIT_TINY,
+    PROF_PORTRAIT,
     SPLASH_LINES,
     presence,
 )
@@ -39,10 +38,13 @@ class SplashScreen(QWidget):
             Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setWindowTitle(APP_NAME)
 
         self._duration_ms = duration_ms
         self._dismiss_cb: Optional[Callable[[], None]] = None
         self._dismissed = False
+        self._min_elapsed = False  # shown for at least `duration_ms`
+        self._ready = False  # the app behind it is built (finish() was called)
 
         self._build_ui()
         self._center_on_screen()
@@ -61,9 +63,6 @@ class SplashScreen(QWidget):
         # display, ceiling at 640×420 on a desktop.
         target_w = min(640, max(320, int(metrics.width * 0.55)))
         target_h = min(420, max(240, int(metrics.height * 0.55)))
-        # Tier the portrait by available screen + splash size.
-        # The small portrait everywhere; the tiny one only on cramped screens.
-        portrait_tier = "tiny" if metrics.width < 700 or target_w < 400 else "compact"
 
         frame = QFrame(self)
         frame.setObjectName("splash_frame")
@@ -77,25 +76,22 @@ class SplashScreen(QWidget):
         portrait_col = QVBoxLayout()
         portrait_col.setSpacing(4)
 
-        portrait_text = {
-            "compact": PROF_PORTRAIT_SMALL,
-            "tiny": PROF_PORTRAIT_TINY,
-        }[portrait_tier]
-        portrait = QLabel(portrait_text)
+        portrait = QLabel(PROF_PORTRAIT)
         portrait.setObjectName("prof_portrait")
         portrait.setTextFormat(Qt.TextFormat.PlainText)
         portrait.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         portrait_col.addWidget(portrait)
 
-        name = QLabel("PROF. ANNOTATE")
+        name = QLabel("PROF.\nANNOTATE")
         name.setObjectName("prof_name")
         name.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         portrait_col.addWidget(name)
         portrait_col.addStretch(1)
 
         portrait_wrap = QWidget()
+        portrait_wrap.setObjectName("prof_column")  # transparent on the splash frame
         portrait_wrap.setLayout(portrait_col)
-        portrait_wrap.setFixedWidth({"compact": 150, "tiny": 96}[portrait_tier])
+        portrait_wrap.setFixedWidth(PORTRAIT_COLUMN_WIDTH)
         outer.addWidget(portrait_wrap)
 
         # ── Branding column ──────────────────────────────────────────────────
@@ -152,20 +148,35 @@ class SplashScreen(QWidget):
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
-    def start(self, on_dismiss: Callable[[], None]) -> None:
-        """Show the splash and call `on_dismiss()` after the duration elapses
-        (or immediately on click). Fired exactly once."""
-        self._dismiss_cb = on_dismiss
+    def start(self, on_dismiss: Optional[Callable[[], None]] = None) -> None:
+        """Show the splash at once. It stays up for at least `duration_ms`
+        and until `finish()` says the app is built, then calls `on_dismiss`
+        (exactly once). Passing `on_dismiss` here means "already built"."""
         # Prof. travels onto the splash — his workshop section (if it exists
         # yet) goes to its 'absent' state.
         presence().summon()
         self.show()
         self.raise_()
-        QApplication.processEvents()
-        QTimer.singleShot(self._duration_ms, self._dismiss)
+        QApplication.processEvents()  # painted before the main window is built
+        QTimer.singleShot(self._duration_ms, self._on_min_elapsed)
+        if on_dismiss is not None:
+            self.finish(on_dismiss)
+
+    def finish(self, on_dismiss: Callable[[], None]) -> None:
+        """The app is built: dismiss now if the splash has been up long
+        enough, else when it has."""
+        self._dismiss_cb = on_dismiss
+        self._ready = True
+        if self._min_elapsed:
+            self._dismiss()
+
+    def _on_min_elapsed(self) -> None:
+        self._min_elapsed = True
+        if self._ready:
+            self._dismiss()
 
     def _dismiss(self) -> None:
-        if self._dismissed:
+        if self._dismissed or not self._ready:
             return
         self._dismissed = True
         cb = self._dismiss_cb
@@ -176,4 +187,6 @@ class SplashScreen(QWidget):
             cb()
 
     def mousePressEvent(self, event) -> None:  # noqa: D401
+        # A click skips the rest of the minimum, never the build.
+        self._min_elapsed = True
         self._dismiss()

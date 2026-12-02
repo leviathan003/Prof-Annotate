@@ -11,7 +11,7 @@ from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QGraphicsScene
 
 from profannotate.core.annotation.models import Keypoint
-from profannotate.utils.color import keypoint_color
+from profannotate.utils.color import keypoint_color, token_color
 
 
 def _build_dot_cursor(label: str = "") -> QCursor:
@@ -53,7 +53,7 @@ def _build_dot_cursor(label: str = "") -> QCursor:
         painter.setBrush(QBrush(QColor(0, 0, 0, 180)))
         painter.drawRoundedRect(bg_rect_x, bg_rect_y, bg_rect_w, bg_rect_h, 3, 3)
         painter.setFont(font)
-        painter.setPen(QColor("#FFFFFF"))
+        painter.setPen(token_color("label_text"))
         painter.drawText(text_x, total_h // 2 + metrics.ascent() // 2 - 1, label)
 
     painter.end()
