@@ -51,10 +51,13 @@ jobs:
       - name: Lint (ruff)
         run: ruff check profannotate tests build tools
 
+      # Starting a process (every git call) is far slower on Windows, so the
+      # per-test hang guard is 300 s there instead of pyproject's 60 s.
       - name: Tests
         run: >-
           pytest -m "not bench" --cov=profannotate
           --cov-report=term-missing:skip-covered --cov-report=json
+          ${{ runner.os == 'Windows' && '--timeout=300' || '' }}
 
       - name: Coverage floors (core/utils 70%, ui 40%)
         run: python tools/check_coverage.py coverage.json

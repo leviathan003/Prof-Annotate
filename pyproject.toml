@@ -24,6 +24,8 @@ dev = [
     "pytest-qt>=4.3.1",
     "pytest-cov>=5.0.0",
     "pytest-timeout>=2.3.0",
+    "onnx>=1.16.0",         # tests build small dummy models (tests/inference/conftest.py)
+    "setuptools>=69.0.0",   # tests read its tiny Windows launchers (test_release_bundle.py)
     "black>=24.0.0",
     "ruff>=0.3.0",
 ]

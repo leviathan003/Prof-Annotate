@@ -2,7 +2,7 @@
 # Mirrors [project].dependencies in pyproject.toml.
 # Preferred install:  pip install -e .   (or: bash scripts/setup.sh)
 #
-# Dev tools:          pip install -e ".[dev]"        (pytest, pytest-qt, pytest-cov, ruff)
+# Dev tools:          pip install -e ".[dev]"        (pytest, pytest-qt, pytest-cov, onnx, ruff)
 
 PySide6>=6.6.0
 onnxruntime>=1.17.0

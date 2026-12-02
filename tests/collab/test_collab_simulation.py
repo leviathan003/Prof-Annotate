@@ -30,6 +30,7 @@ def test_three_annotators_converge(sim, seed, tmp_path) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.timeout(900)  # ~15 s on Linux; thousands of git processes take minutes on Windows
 def test_four_annotators_soak_with_races(sim, tmp_path) -> None:
     stats = sim.simulate(annotators=4, rounds=200, seed=34, workdir=tmp_path)
     assert stats.conflicts > 0 and stats.rejected_pushes > 0  # both paths were exercised
