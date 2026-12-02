@@ -29,7 +29,6 @@ import argparse
 import json
 import os
 import platform
-import resource
 import shutil
 import statistics
 import sys
@@ -316,8 +315,20 @@ def bench_synthetic(repeat: int = 5) -> dict:
     return out
 
 
-def peak_rss_mb() -> float:
-    kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+def peak_rss_mb() -> float | None:
+    """Peak resident memory of this process in MB; None where it cannot be
+    read (`resource` is POSIX-only; on Windows psutil gives the peak working
+    set when it is installed)."""
+    try:
+        import resource
+    except ImportError:
+        try:
+            import psutil  # optional
+        except ImportError:
+            return None
+        peak = getattr(psutil.Process().memory_info(), "peak_wset", None)
+        return round(peak / 2**20, 1) if peak else None
+    kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # KB on Linux
     return round(kb / 1024, 1)
 
 

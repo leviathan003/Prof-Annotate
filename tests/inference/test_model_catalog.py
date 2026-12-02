@@ -11,7 +11,7 @@ from profannotate.core.inference import model_catalog as mc
 
 
 @pytest.fixture
-def folders(monkeypatch, tmp_path):
+def folders(monkeypatch, tmp_path, user_dirs):  # noqa: ARG001 (user models under it)
     bundled = tmp_path / "bundle" / "models"
     bundled.mkdir(parents=True)
     default = bundled / "default.onnx"
@@ -19,7 +19,6 @@ def folders(monkeypatch, tmp_path):
     (bundled / "extra.onnx").write_bytes(b"x")
     monkeypatch.setattr(mc, "MODELS_DIR", bundled)
     monkeypatch.setattr(mc, "ONNX_MODEL_PATH", default)
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
     user = mc.user_models_dir()
     user.mkdir(parents=True)
     return bundled, user
@@ -64,10 +63,10 @@ def test_an_absolute_path_into_a_listed_folder_selects_that_entry(folders) -> No
     assert models[mc.index_of(models, str(bundled / "extra.onnx"))].setting == "bundled:extra.onnx"
 
 
-def test_missing_folders_are_fine(monkeypatch, tmp_path) -> None:
+def test_missing_folders_are_fine(monkeypatch, tmp_path, user_dirs) -> None:  # noqa: ARG001
     monkeypatch.setattr(mc, "MODELS_DIR", tmp_path / "nope")
     monkeypatch.setattr(mc, "ONNX_MODEL_PATH", tmp_path / "nope" / "m.onnx")
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "also-nope"))
+    assert not mc.user_models_dir().exists()
     assert [m.setting for m in mc.available_models()] == [""]
 
 

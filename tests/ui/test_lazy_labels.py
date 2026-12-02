@@ -21,7 +21,7 @@ pytestmark = pytest.mark.gui
 
 def _labels(root: Path) -> list[str]:
     d = root / "labels"
-    return sorted(str(p.relative_to(d)) for p in d.rglob("*.txt")) if d.is_dir() else []
+    return sorted(p.relative_to(d).as_posix() for p in d.rglob("*.txt")) if d.is_dir() else []
 
 
 def _idle(win, qtbot) -> None:

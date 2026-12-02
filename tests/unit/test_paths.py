@@ -8,6 +8,12 @@ from pathlib import Path
 from profannotate.utils import paths
 
 
+def _home(monkeypatch, home: Path) -> None:
+    """Path.home() reads HOME on POSIX and USERPROFILE on Windows."""
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
 def test_linux_locations_follow_xdg(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(paths.sys, "platform", "linux")
     for var, sub in (
@@ -27,7 +33,7 @@ def test_linux_locations_follow_xdg(monkeypatch, tmp_path) -> None:
 
 def test_linux_defaults_and_relative_xdg_ignored(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(paths.sys, "platform", "linux")
-    monkeypatch.setenv("HOME", str(tmp_path))
+    _home(monkeypatch, tmp_path)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", "relative/state")  # invalid per spec
     assert paths.user_config_dir() == tmp_path / ".config" / "profannotate"
@@ -44,5 +50,5 @@ def test_windows_locations(monkeypatch, tmp_path) -> None:
 
 
 def test_legacy_dir_is_home_dot_profannotate(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
+    _home(monkeypatch, tmp_path)
     assert paths.legacy_dir() == Path(tmp_path) / ".profannotate"

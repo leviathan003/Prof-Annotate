@@ -89,14 +89,18 @@ def test_keypoint_edit_autosaves_only_that_point(opened, qtbot) -> None:
         assert a == pytest.approx(e, abs=2e-6)
 
 
-def test_bulk_kpt_removal_undo_restores_files_and_layout(opened, qtbot) -> None:
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_bulk_kpt_removal_undo_restores_files_and_layout(opened, qtbot, eol) -> None:
     """Regression: Signal(dict) emptied the undo payload, so Ctrl+Z restored
     nothing; once restored, the index kept K=14 and parsed 19-kpt lines as
-    13 kpts + a polygon."""
+    13 kpts + a polygon. Undo restores the files byte for byte, CRLF ones
+    (made on Windows, or a Windows checkout) included."""
     from profannotate.ui.dialogs.kpt_bulk_edit_dialog import _BulkKptWorker
 
     win = opened
     root = win.dataset.root
+    for f in [*(root / "labels").rglob("*.txt"), root / "data.yaml"]:
+        f.write_bytes(f.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", eol))
     snapshot = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
     got: list = []

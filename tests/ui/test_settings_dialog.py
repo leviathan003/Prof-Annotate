@@ -10,11 +10,9 @@ pytestmark = pytest.mark.gui
 
 
 @pytest.fixture
-def isolated_settings(monkeypatch, tmp_path):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+def isolated_settings(user_dirs):
     settings._forget_store()
-    yield tmp_path
+    yield user_dirs
     settings._forget_store()
 
 
@@ -138,8 +136,10 @@ def test_app_identity(qapp) -> None:
 # ── Model picker and keep-loaded setting (plan 4.2) ──
 
 
-def _user_models(isolated_settings):
-    folder = isolated_settings / "share" / "profannotate" / "models"
+def _user_models(isolated_settings):  # noqa: ARG001 (the folder lives under it)
+    from profannotate.core.inference.model_catalog import user_models_dir
+
+    folder = user_models_dir()
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -251,7 +251,7 @@ def test_paths_are_shown_without_the_home_folder(qtbot, main_window, isolated_se
     from profannotate.utils.paths import display_path
 
     assert display_path(Path.home() / "a" / "b.onnx") == str(Path("~") / "a" / "b.onnx")
-    assert display_path("/elsewhere/c.onnx") == "/elsewhere/c.onnx"
+    assert display_path("/elsewhere/c.onnx") == str(Path("/elsewhere/c.onnx"))
     dlg = SettingsDialog(main_window)
     qtbot.addWidget(dlg)
     dlg.model_combo.setCurrentIndex(0)  # the bundled model

@@ -12,6 +12,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -176,7 +177,7 @@ def test_deleted_and_emptied_labels(ds, reads) -> None:
     assert by_name["train", "img_000.jpg"].classes == NO_CLASSES
     assert not by_name["val", "img_001.jpg"].has_label
     assert reads == []
-    with sqlite3.connect(cache_file(ds)) as conn:
+    with closing(sqlite3.connect(cache_file(ds))) as conn:
         stems = {r[0] for r in conn.execute("SELECT stem FROM labels WHERE split='train'")}
     assert "img_000" not in stems
 
@@ -255,7 +256,9 @@ def test_broken_cache_is_discarded(ds, reads, damage) -> None:
         for suffix in ("-wal", "-shm"):
             Path(f"{path}{suffix}").unlink(missing_ok=True)
     else:
-        with sqlite3.connect(path) as conn:
+        # closing(): `with conn` only commits, and an open handle keeps
+        # Windows from deleting the file the scan wants to replace.
+        with closing(sqlite3.connect(path)) as conn, conn:
             if damage == "schema":
                 conn.execute("PRAGMA user_version=99")
             else:

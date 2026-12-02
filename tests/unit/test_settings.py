@@ -6,17 +6,15 @@ import json
 
 import pytest
 
-from profannotate.utils import settings
+from profannotate.utils import paths, settings
 
 
 @pytest.fixture
-def fresh_settings(monkeypatch, tmp_path):
-    """A settings file of its own, and a v1 directory to migrate from."""
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+def fresh_settings(user_dirs):
+    """A settings file of its own, and a v1 directory (home/.profannotate)
+    to migrate from."""
     settings._forget_store()
-    yield tmp_path
+    yield user_dirs
     settings._forget_store()
 
 
@@ -38,12 +36,12 @@ def test_values_round_trip_with_their_types(fresh_settings) -> None:
     assert settings.get("app/tutorial_seen") is True
     assert settings.get("layout/splitter") == [200, 900, 300]
     assert settings.get("general/annotator_name") == "Ada"
-    ini = (fresh_settings / "config" / "profannotate" / "settings.ini").read_text()
+    ini = paths.settings_file().read_text(encoding="utf-8")
     assert "prefetch_window=20" in ini
 
 
 def test_broken_values_fall_back_to_the_default(fresh_settings) -> None:
-    ini = fresh_settings / "config" / "profannotate" / "settings.ini"
+    ini = paths.settings_file()
     ini.parent.mkdir(parents=True)
     ini.write_text("[performance]\nprefetch_window=lots\n[layout]\nsplitter=a,b\n")
     settings._forget_store()
@@ -69,7 +67,7 @@ def test_migrates_v1_preferences_layout_and_sessions(fresh_settings) -> None:
     assert settings.get("app/tutorial_seen") is True
     assert settings.get("layout/splitter") == [1, 2, 3]
     assert settings.get("layout/geometry") == "abcd"
-    moved = fresh_settings / "state" / "profannotate" / "sessions" / "0123.json"
+    moved = paths.sessions_dir() / "0123.json"
     assert moved.is_file() and not (old / "sessions" / "0123.json").exists()
     assert settings.migrate_legacy() == [], "once only"
 

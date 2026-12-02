@@ -53,16 +53,18 @@ class _BulkKptWorker(QObject):
             lbl_dir = self._root / YOLO_LABELS_SUBDIR
             files = list(lbl_dir.rglob(f"*{YOLO_LABEL_EXT}"))
             self.log.emit(f"Processing {len(files)} label file(s)...")
+            # Undo writes these back verbatim: read the raw text, since
+            # read_text() turns CRLF (labels made on Windows) into LF.
             originals: dict = {}
             for lbl in files:
-                originals[lbl] = lbl.read_text(encoding="utf-8")
+                originals[lbl] = lbl.read_bytes().decode("utf-8")
                 self._process(lbl)
 
             from profannotate.core.dataset.yaml_handler import load_yaml, save_yaml
 
             yaml_path = self._root / "data.yaml"
             originals[yaml_path] = (
-                yaml_path.read_text(encoding="utf-8") if yaml_path.exists() else ""
+                yaml_path.read_bytes().decode("utf-8") if yaml_path.exists() else ""
             )
             data = load_yaml(self._root)
 

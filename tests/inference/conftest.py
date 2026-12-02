@@ -104,12 +104,10 @@ def dummy_model(tmp_path):
 
 
 @pytest.fixture
-def isolated_settings(monkeypatch, tmp_path):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+def isolated_settings(user_dirs, monkeypatch):
     monkeypatch.delenv("PROFANNOTATE_THREADS", raising=False)
     settings._forget_store()
-    yield tmp_path
+    yield user_dirs
     settings._forget_store()
 
 

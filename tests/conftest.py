@@ -61,6 +61,31 @@ def isolated_home() -> Path:
     return _ISOLATED_HOME
 
 
+@pytest.fixture
+def user_dirs(monkeypatch, tmp_path) -> Path:
+    """Every per-user location of the app inside `tmp_path`, on every platform.
+
+    utils/paths reads XDG_* on Linux but APPDATA / LOCALAPPDATA on Windows,
+    where Path.home() also follows USERPROFILE rather than HOME. Redirecting
+    only XDG_* left Windows tests sharing the session's settings file and
+    model folder. Layout: home/, config/, cache/, share/, state/,
+    AppData/Roaming/, AppData/Local/ (none created). Ask utils.paths or
+    model_catalog for a file's location instead of spelling one out."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for var, sub in (
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_DATA_HOME", "share"),
+        ("XDG_STATE_HOME", "state"),
+        ("APPDATA", "AppData/Roaming"),
+        ("LOCALAPPDATA", "AppData/Local"),
+    ):
+        monkeypatch.setenv(var, str(tmp_path / sub))
+    return tmp_path
+
+
 @pytest.fixture(scope="session")
 def fixtures_dir() -> Path:
     return FIXTURES_DIR
@@ -156,9 +181,11 @@ def sample_dataset(tmp_path: Path) -> Path:
     return dest
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def restore_active_schema():
-    """Restore the global keypoint schema after a test that swaps it."""
+    """Restore the global keypoint schema after every test: loading a model
+    selects its schema, and a test that does so must not change the schema
+    later tests start with."""
     from profannotate.config import skeleton
 
     before = skeleton.get_active_schema().name
