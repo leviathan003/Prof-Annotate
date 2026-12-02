@@ -72,13 +72,15 @@ def test_bulk_kpt_edit_undo_payload_survives(qapp, make_dataset) -> None:
         yaml={"nc": 1, "names": ["p"], "kpt_shape": [3, 3], "keypoint_names": ["a", "b", "c"]},
     )
     lbl = root / "labels" / "train" / "img_000.txt"
+    # The file as written: make_dataset writes in text mode, so CRLF on Windows.
+    before = lbl.read_bytes().decode("utf-8")
     worker = _BulkKptWorker(root, {1}, ["a", "b", "c"])
     got: list = []
     worker.finished.connect(got.append)
     worker.failed.connect(lambda e: pytest.fail(e))
     worker.run()
     (originals,) = got
-    assert originals[lbl] == line, "pre-edit label kept for undo"
+    assert originals[lbl] == before, "pre-edit label kept byte for byte for undo"
     assert root / "data.yaml" in originals
     assert lbl.read_text(encoding="utf-8") != line
 
